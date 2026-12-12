@@ -1,0 +1,1042 @@
+*&---------------------------------------------------------------------*
+*& Report ZICG_RPT_LC_REQ
+*&---------------------------------------------------------------------*
+*& LC Request Letter - Advanced ALV
+*& Header (LC Request Note) TOP-OF-PAGE mein, body mein SWIFT fields
+*& Multi-PO supported. Classic syntax - koi version issue nahi.
+*&---------------------------------------------------------------------*
+REPORT zicg_rpt_lc_req.
+
+TYPE-POOLS: slis.
+
+TABLES: zicg_ta_mmlcappl.
+
+SELECTION-SCREEN BEGIN OF BLOCK b1 WITH FRAME TITLE text-001.
+PARAMETERS: p_lcno  TYPE zicg_ta_mmlcappl-lcintnum OBLIGATORY,
+            p_bukrs TYPE zicg_ta_mmlcappl-bukrs,
+            p_gjahr TYPE zicg_ta_mmlcappl-gjahr.
+SELECTION-SCREEN END OF BLOCK b1.
+
+*&---------------------------------------------------------------------*
+*& TYPES & DATA
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_out,
+         field_no   TYPE char6,
+         field_name TYPE char60,
+         content    TYPE char250,
+         t_color    TYPE slis_t_specialcol_alv,
+       END OF ty_out.
+
+DATA: it_out   TYPE TABLE OF ty_out,
+      wa_out   TYPE ty_out,
+      wa_color TYPE slis_specialcol_alv,
+      it_color TYPE slis_t_specialcol_alv.
+
+DATA: gs_lc      TYPE zicg_ta_mmlcappl,
+      gt_trn     TYPE TABLE OF zicg_ta_lcap_trn,
+      gs_trn     TYPE zicg_ta_lcap_trn,
+      gs_trn1    TYPE zicg_ta_lcap_trn,     "this line is new added - header level (INDEX 1) record
+      gs_bank    TYPE zicg_ven_bnk_dtl,
+      gv_hbkname TYPE bnka-banka,              "this line is changed - BNKA naam (T012T text1 se lamba bhi aa sakta hai)
+      gv_vendnm  TYPE lfa1-name1,
+      gv_plant   TYPE char60,
+      gv_reqname TYPE bapiaddr3-fullname,
+      gv_pototal TYPE zicg_ta_lcap_trn-poval,
+      gv_werks   TYPE ekpo-werks,
+      gv_wname   TYPE t001w-name1.
+
+DATA: lv_val TYPE char250,
+      lv_amt TYPE char25,
+      lv_dat TYPE char10,
+      lv_num TYPE char10.
+
+DATA: lv_po_combined TYPE char250.    "this line is new added
+
+DATA: lv_desc45a TYPE char250.
+DATA: lv_lbl  TYPE char60,      "this line is new added - dynamic row label (GST / Interest)
+      lv_txt2 TYPE char60.      "this line is new added - helper text (credit mode etc.)
+
+*&---------------------------------------------------------------------*
+*& START-OF-SELECTION
+*&---------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  PERFORM read_lc_data.
+  PERFORM fetch_master_data.
+  PERFORM get_requester_name.
+  PERFORM build_output_table.
+  PERFORM display_alv.
+
+*&---------------------------------------------------------------------*
+*& Form READ_LC_DATA
+*&---------------------------------------------------------------------*
+FORM read_lc_data.
+
+* this block is changed - latest VERSB padho (amendment / reject ke baad
+* purana v00 nahi), aur BUKRS/GJAHR diye hon to unse bhi filter
+  DATA: lr_bukrs TYPE RANGE OF bukrs,
+        lr_gjahr TYPE RANGE OF gjahr.
+  IF p_bukrs IS NOT INITIAL.
+    APPEND VALUE #( sign = 'I' option = 'EQ' low = p_bukrs ) TO lr_bukrs.
+  ENDIF.
+  IF p_gjahr IS NOT INITIAL.
+    APPEND VALUE #( sign = 'I' option = 'EQ' low = p_gjahr ) TO lr_gjahr.
+  ENDIF.
+
+  SELECT * FROM zicg_ta_mmlcappl INTO gs_lc UP TO 1 ROWS
+    WHERE lcintnum = p_lcno
+      AND bukrs    IN lr_bukrs
+      AND gjahr    IN lr_gjahr
+      AND status   = 'X'                 "this line is new added - cancelled (C) amendment version na aaye
+    ORDER BY versb DESCENDING.
+  ENDSELECT.
+
+  IF sy-subrc <> 0.
+    MESSAGE 'LC Number not found' TYPE 'E'.
+  ENDIF.
+
+  IF p_bukrs IS NOT INITIAL AND gs_lc-bukrs <> p_bukrs.
+    MESSAGE 'LC not found for given Company Code' TYPE 'E'.
+  ENDIF.
+
+  IF p_gjahr IS NOT INITIAL AND gs_lc-gjahr <> p_gjahr.
+    MESSAGE 'LC not found for given Fiscal Year' TYPE 'E'.
+  ENDIF.
+
+  SELECT * FROM zicg_ta_lcap_trn INTO TABLE gt_trn
+    WHERE bukrs    = gs_lc-bukrs
+      AND lcintnum = gs_lc-lcintnum
+      AND gjahr    = gs_lc-gjahr.
+  SORT gt_trn BY zeile.
+
+* this block is new added - header-level values (LASTSHIP, PARTSHIP, TRANSHIP)
+* pehle line item par hi maintain hote hain, isliye ek baar alag rakh liya
+  CLEAR gs_trn1.
+  READ TABLE gt_trn INTO gs_trn1 INDEX 1.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form FETCH_MASTER_DATA
+*&---------------------------------------------------------------------*
+FORM fetch_master_data.
+
+  CLEAR: gv_vendnm, gv_hbkname, gs_bank, gv_plant, gv_pototal.
+
+  IF gs_lc-lifnr IS NOT INITIAL.
+    SELECT SINGLE name1 FROM lfa1 INTO gv_vendnm
+      WHERE lifnr = gs_lc-lifnr.
+  ENDIF.
+
+* this block is changed - 51A mein bank master (BNKA-BANKA) ka naam,
+* T012T ka internal text ("BANK OF INDIA (WCDL)") vendor/bank ko nahi.
+* Bank Letter header bhi yahi use karta hai
+  IF gs_lc-hbkid IS NOT INITIAL.
+    DATA: lv_banks TYPE t012-banks,
+          lv_bankl TYPE t012-bankl.
+    SELECT SINGLE banks bankl FROM t012 INTO (lv_banks, lv_bankl)
+      WHERE bukrs = gs_lc-bukrs
+        AND hbkid = gs_lc-hbkid.
+    IF sy-subrc = 0.
+      SELECT SINGLE banka FROM bnka INTO gv_hbkname
+        WHERE banks = lv_banks
+          AND bankl = lv_bankl.
+    ENDIF.
+    IF gv_hbkname IS INITIAL.                     "BNKA mein na mile to purana text
+      SELECT SINGLE text1 FROM t012t INTO gv_hbkname
+        WHERE spras = sy-langu
+          AND bukrs = gs_lc-bukrs
+          AND hbkid = gs_lc-hbkid.
+    ENDIF.
+  ENDIF.
+
+  SELECT SINGLE * FROM zicg_ven_bnk_dtl INTO gs_bank
+    WHERE lcintnum = gs_lc-lcintnum.
+
+  "Project / Plant - pehle PO ke pehle item se
+  CLEAR: gv_werks, gv_wname.
+  IF gs_trn1-ebeln IS NOT INITIAL.
+    SELECT SINGLE werks FROM ekpo INTO gv_werks
+      WHERE ebeln = gs_trn1-ebeln.
+    IF gv_werks IS NOT INITIAL.
+      SELECT SINGLE name1 FROM t001w INTO gv_wname
+        WHERE werks = gv_werks.
+      CONCATENATE gv_werks '-' gv_wname INTO gv_plant SEPARATED BY space.
+    ENDIF.
+  ENDIF.
+
+  "PO Amount total (saare attached PO)
+  LOOP AT gt_trn INTO gs_trn.
+    gv_pototal = gv_pototal + gs_trn-poval.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_REQUESTER_NAME
+*&---------------------------------------------------------------------*
+FORM get_requester_name.
+  DATA: ls_address TYPE bapiaddr3,
+        lt_return  TYPE TABLE OF bapiret2.
+
+  CLEAR gv_reqname.
+
+* this block is new added - asli Maker = release history mein level 01
+* ki latest entry (main program ke GET_LC_REQUESTER jaisa)
+  DATA: lv_req TYPE sy-uname.
+  SELECT ernam FROM zlc_rel_hist INTO lv_req UP TO 1 ROWS
+    WHERE lcintnum = gs_lc-lcintnum
+      AND rel_seq  = '01'
+    ORDER BY erdat DESCENDING erzet DESCENDING.
+  ENDSELECT.
+  IF lv_req IS INITIAL.
+    lv_req = gs_lc-ernam.
+  ENDIF.
+  IF lv_req IS INITIAL.
+    lv_req = sy-uname.
+  ENDIF.
+
+  CALL FUNCTION 'BAPI_USER_GET_DETAIL'
+    EXPORTING
+      username = lv_req                    "this line is changed - sy-uname ki jagah Maker
+    IMPORTING
+      address  = ls_address
+    TABLES
+      return   = lt_return.
+
+  gv_reqname = ls_address-fullname.
+  IF gv_reqname IS INITIAL.
+    gv_reqname = sy-uname.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ADD_ROW - normal data row
+*&---------------------------------------------------------------------*
+FORM add_row USING p_no p_name p_content.
+* this block is new added - tracker #53: khaali value wali row slip /
+* vendor mail Excel mein nahi aayegi (Consignee, Beneficiary Contact,
+* 71B, 48, 49, 57A, 51A jaise fields blank hon tab)
+  DATA: lv_chk TYPE char255.
+  lv_chk = p_content.
+  CONDENSE lv_chk.
+  CHECK lv_chk IS NOT INITIAL.
+
+  CLEAR wa_out.
+  wa_out-field_no   = p_no.
+  wa_out-field_name = p_name.
+  wa_out-content    = p_content.
+  APPEND wa_out TO it_out.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ADD_SECTION - coloured section heading row
+*&---------------------------------------------------------------------*
+FORM add_section USING p_text.
+  CLEAR: wa_out, it_color, wa_color.
+
+  wa_out-field_name = p_text.
+
+  wa_color-fieldname = 'FIELD_NO'.
+  wa_color-color-col = 1.        "this line is changed - #8 BG jaisa heading colour (col_heading), was 4
+  wa_color-color-int = 1.
+  wa_color-color-inv = 0.
+  APPEND wa_color TO it_color.
+
+  wa_color-fieldname = 'FIELD_NAME'.
+  APPEND wa_color TO it_color.
+
+  wa_color-fieldname = 'CONTENT'.
+  APPEND wa_color TO it_color.
+
+  wa_out-t_color = it_color.
+  APPEND wa_out TO it_out.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ADD_DATE - date safely convert (initial = blank)
+*&---------------------------------------------------------------------*
+FORM add_date USING p_no p_name p_date TYPE d.
+  CLEAR lv_dat.
+  IF p_date IS NOT INITIAL.
+    WRITE p_date TO lv_dat.
+  ENDIF.
+  PERFORM add_row USING p_no p_name lv_dat.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ADD_AMT - amount convert
+*&---------------------------------------------------------------------*
+FORM add_amt USING p_no p_name p_amt.
+  CLEAR lv_amt.
+  PERFORM fmt_amt USING p_amt CHANGING lv_amt.            "this line is changed - INR Lakh format
+  PERFORM add_row USING p_no p_name lv_amt.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form FMT_AMT                                "this FORM is new added
+*& INR amount Indian format mein (1,00,000.00 - Lakh/Crore), baaki
+*& currency ke liye purana WRITE (1,000,000.00)
+*&---------------------------------------------------------------------*
+FORM fmt_amt USING    p_amt
+             CHANGING p_txt TYPE char25.
+  DATA: lv_p   TYPE p LENGTH 15 DECIMALS 2,
+        lv_s   TYPE string,
+        lv_int TYPE string,
+        lv_dec TYPE string,
+        lv_out TYPE string,
+        lv_len TYPE i,
+        lv_neg TYPE c.
+
+  CLEAR p_txt.
+  IF gs_lc-waers <> 'INR'.
+    WRITE p_amt TO p_txt.
+    CONDENSE p_txt.
+    RETURN.
+  ENDIF.
+
+  lv_p = p_amt.
+  IF lv_p < 0.
+    lv_neg = 'X'.
+    lv_p = abs( lv_p ).
+  ENDIF.
+  lv_s = |{ lv_p DECIMALS = 2 }|.                 "jaise 100000.00
+  SPLIT lv_s AT '.' INTO lv_int lv_dec.
+
+  lv_len = strlen( lv_int ).
+  IF lv_len > 3.
+    lv_out = substring( val = lv_int off = lv_len - 3 len = 3 ).
+    lv_int = substring( val = lv_int len = lv_len - 3 ).
+    WHILE strlen( lv_int ) > 2.
+      lv_len = strlen( lv_int ).
+      lv_out = substring( val = lv_int off = lv_len - 2 len = 2 ) && `,` && lv_out.
+      lv_int = substring( val = lv_int len = lv_len - 2 ).
+    ENDWHILE.
+    lv_out = lv_int && `,` && lv_out.
+  ELSE.
+    lv_out = lv_int.
+  ENDIF.
+
+  IF lv_neg = 'X'.
+    p_txt = |-{ lv_out }.{ lv_dec }|.
+  ELSE.
+    p_txt = |{ lv_out }.{ lv_dec }|.
+  ENDIF.
+ENDFORM.                    " FMT_AMT
+
+*&---------------------------------------------------------------------*
+*& Form ADD_ROW_OPT                            "this FORM is new added
+*& Row sirf tab print hoti hai jab value meaningful ho.
+*& Blank / NA / N.A. / NIL / '-' / 0 ko skip kar deta hai.
+*&---------------------------------------------------------------------*
+FORM add_row_opt USING p_no p_name p_content.
+  DATA: lv_chk TYPE char250.
+
+  lv_chk = p_content.
+  CONDENSE lv_chk NO-GAPS.
+  TRANSLATE lv_chk TO UPPER CASE.
+
+  CHECK lv_chk IS NOT INITIAL.
+  CHECK lv_chk <> 'NA'
+    AND lv_chk <> 'N.A.'
+    AND lv_chk <> 'N/A'
+    AND lv_chk <> 'NIL'
+    AND lv_chk <> 'NONE'
+    AND lv_chk <> '-'
+    AND lv_chk <> '0'.
+
+  PERFORM add_row USING p_no p_name p_content.
+ENDFORM.                    " ADD_ROW_OPT
+
+*&---------------------------------------------------------------------*
+*& Form ADD_AMT_OPT                            "this FORM is new added
+*& Amount row sirf tab print hoti hai jab amount zero se bada ho.
+*&---------------------------------------------------------------------*
+FORM add_amt_opt USING p_no p_name p_amt.
+  CHECK p_amt IS NOT INITIAL.
+  CHECK p_amt <> 0.
+  PERFORM add_amt USING p_no p_name p_amt.
+ENDFORM.                    " ADD_AMT_OPT
+
+*&---------------------------------------------------------------------*
+*& Form GET_DOMAIN_TEXT                        "this FORM is new added
+*& Kisi bhi domain ki fixed-value ka short text DD07T se padhta hai.
+*& Domain mein value maintain na ho to blank return karta hai.
+*&---------------------------------------------------------------------*
+FORM get_domain_text USING    p_domname TYPE dd07t-domname
+                              p_value   TYPE any
+                     CHANGING p_text    TYPE char60.
+
+  DATA: lv_val TYPE dd07l-domvalue_l.
+
+  CLEAR p_text.
+  lv_val = p_value.
+  CONDENSE lv_val.
+  CHECK lv_val IS NOT INITIAL.
+
+  SELECT SINGLE ddtext FROM dd07t INTO p_text
+    WHERE domname    = p_domname
+      AND ddlanguage = sy-langu
+      AND as4local   = 'A'
+      AND domvalue_l = lv_val.
+
+ENDFORM.                    " GET_DOMAIN_TEXT
+
+*&---------------------------------------------------------------------*
+*& Form GET_CREDIT_MODE_TEXT                   "this FORM is new added
+*& Domain ZDCREDIT_MODE : 1 By Negotiation, 2 By Payment,
+*&                        3 By Acceptance,   4 By Deferred Payment
+*&---------------------------------------------------------------------*
+FORM get_credit_mode_text CHANGING p_text TYPE char60.
+
+  CLEAR p_text.
+  CHECK gs_lc-credit_mode IS NOT INITIAL.
+
+  PERFORM get_domain_text USING    'ZDCREDIT_MODE'
+                                   gs_lc-credit_mode
+                          CHANGING p_text.
+
+* domain text na mile to fallback
+  IF p_text IS INITIAL.
+    CASE gs_lc-credit_mode.
+      WHEN '1'. p_text = 'By Negotiation'.
+      WHEN '2'. p_text = 'By Payment'.
+      WHEN '3'. p_text = 'By Acceptance'.
+      WHEN '4'. p_text = 'By Deferred Payment'.
+    ENDCASE.
+  ENDIF.
+
+ENDFORM.                    " GET_CREDIT_MODE_TEXT
+
+*&---------------------------------------------------------------------*
+*& Form GET_SHIP_TEXT                          "this FORM is new added
+*& 43P / 43T ke liye A / NA ko full description mein badalta hai.
+*&---------------------------------------------------------------------*
+FORM get_ship_text USING    p_code TYPE any
+                   CHANGING p_text TYPE char250.
+
+  DATA: lv_code TYPE char10,
+        lv_ddtx TYPE char60.
+
+  CLEAR p_text.
+  lv_code = p_code.
+  CONDENSE lv_code NO-GAPS.
+  TRANSLATE lv_code TO UPPER CASE.
+  CHECK lv_code IS NOT INITIAL.
+
+  PERFORM get_domain_text USING    'ZICG_DE_PARTSHIP'
+                                   lv_code
+                          CHANGING lv_ddtx.
+
+  IF lv_ddtx IS NOT INITIAL.
+    p_text = lv_ddtx.
+  ELSE.
+    CASE lv_code.
+      WHEN 'A'.  p_text = 'Allowed'.
+      WHEN 'NA'. p_text = 'Not Allowed'.
+      WHEN OTHERS.
+        p_text = p_code.
+    ENDCASE.
+  ENDIF.
+
+ENDFORM.                    " GET_SHIP_TEXT
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_GST_LABEL                        "this FORM is new added
+*& CGST / SGST / IGST ki alag rows ki jagah ab label mein hi rate
+*& dikhta hai, jisse pata chal jaye kaunsa GST laga hai.
+*&   IGST 18       -> 'Add: GST @18%'
+*&   CGST 9 SGST 9 -> 'Add: GST @9% + 9%'
+*& p_interest = 'X' ho to label ke aakhir mein ' on Interest' lagta hai.
+*&---------------------------------------------------------------------*
+FORM build_gst_label USING    p_interest TYPE c
+                     CHANGING p_label    TYPE char60.
+
+  DATA: lv_rate  TYPE char12,
+        lv_rate2 TYPE char12,
+        lv_part  TYPE char40.
+
+  CLEAR: p_label, lv_part.
+
+  IF gs_lc-cgst IS NOT INITIAL OR gs_lc-sgst IS NOT INITIAL.
+*   CGST + SGST wala case
+    WRITE gs_lc-cgst TO lv_rate.
+    WRITE gs_lc-sgst TO lv_rate2.
+    CONDENSE: lv_rate, lv_rate2.
+    CONCATENATE '@' lv_rate '% +' lv_rate2 '%' INTO lv_part.
+
+  ELSEIF gs_lc-igst IS NOT INITIAL.
+*   IGST wala case
+    WRITE gs_lc-igst TO lv_rate.
+    CONDENSE lv_rate.
+    CONCATENATE '@' lv_rate '%' INTO lv_part.
+
+  ENDIF.
+
+  CONDENSE lv_part.
+
+  IF lv_part IS INITIAL.
+    p_label = 'Add: GST'.
+  ELSE.
+    CONCATENATE 'Add: GST' lv_part INTO p_label SEPARATED BY space.
+  ENDIF.
+
+  IF p_interest = 'X'.
+    CONCATENATE p_label 'on Interest' INTO p_label SEPARATED BY space.
+  ENDIF.
+
+ENDFORM.                    " BUILD_GST_LABEL
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_INTEREST_LABEL                   "this FORM is new added
+*& Interest % aur Interest Days ki alag-alag rows ki jagah ek hi row:
+*&   'Add: Interest @6.00% p.a. for 90 Days'   (amount right side mein)
+*&---------------------------------------------------------------------*
+FORM build_interest_label CHANGING p_label TYPE char60.
+
+  DATA: lv_rate TYPE char12,
+        lv_days TYPE char12.
+
+  p_label = 'Add: Interest'.
+
+  CHECK gs_lc-add_interest IS NOT INITIAL
+     OR gs_lc-interest_day IS NOT INITIAL.
+
+  CLEAR: lv_rate, lv_days.
+
+  IF gs_lc-add_interest IS NOT INITIAL.
+    WRITE gs_lc-add_interest TO lv_rate.
+    CONDENSE lv_rate.
+    CONCATENATE p_label '@' INTO p_label SEPARATED BY space.
+    CONCATENATE p_label lv_rate '% p.a.' INTO p_label.
+  ENDIF.
+
+  IF gs_lc-interest_day IS NOT INITIAL.
+    lv_days = gs_lc-interest_day.
+    SHIFT lv_days LEFT DELETING LEADING '0'.
+    CONDENSE lv_days.
+    CONCATENATE p_label 'for' lv_days 'Days' INTO p_label SEPARATED BY space.
+  ENDIF.
+
+  CONDENSE p_label.
+
+ENDFORM.                    " BUILD_INTEREST_LABEL
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_OUTPUT_TABLE
+*&---------------------------------------------------------------------*
+FORM build_output_table.
+
+  CLEAR it_out.
+
+*----------------------------------------------------------------------*
+* PURCHASE ORDER DETAILS (multi-PO)
+*----------------------------------------------------------------------*
+  PERFORM add_section USING 'PURCHASE ORDER DETAILS'.
+
+  LOOP AT gt_trn INTO gs_trn.
+    CLEAR: lv_val, lv_dat, lv_amt, lv_num.
+
+    lv_num = sy-tabix.
+    CONDENSE lv_num.
+
+    CONCATENATE 'PO' lv_num 'No.' INTO lv_val SEPARATED BY space.
+
+    CLEAR lv_dat.
+    IF gs_trn-aedat IS NOT INITIAL.
+      WRITE gs_trn-aedat TO lv_dat.
+    ENDIF.
+
+    CLEAR lv_amt.
+    PERFORM fmt_amt USING gs_trn-poval CHANGING lv_amt.     "this line is changed - INR Lakh format
+
+    CLEAR lv_po_combined.
+    CONCATENATE gs_trn-ebeln 'Dated' lv_dat '- Value:' gs_lc-waers lv_amt
+      INTO lv_po_combined SEPARATED BY space.
+
+    PERFORM add_row USING '' lv_val lv_po_combined.
+
+    CLEAR lv_lbl.
+    CONCATENATE 'LC Amount for PO' lv_num INTO lv_lbl SEPARATED BY space.
+    PERFORM add_amt USING '' lv_lbl gs_trn-lcamt.
+
+*   this line is removed - Payment Terms LC-level field hai, sab PO
+*   ke liye same value hai, loop ke andar repeat karne ki zaroorat nahi
+
+  ENDLOOP.
+
+* this line is removed - PO Amount (Total) poore PO ki value ka jod tha,
+* LC amount samajh liya jaata tha (har PO ki value uski row mein hai)
+*  PERFORM add_amt USING '' 'PO Amount (Total)' gv_pototal.
+
+* this line is new added - Payment Terms ab loop ke bahar, ek hi baar print
+  PERFORM add_row USING '' 'Payment Terms' gs_lc-usance_drafts.
+
+*----------------------------------------------------------------------*
+* LC APPLICATION DETAILS
+*----------------------------------------------------------------------*
+  PERFORM add_section USING 'LC APPLICATION DETAILS'.
+
+  IF gs_lc-lc_zzverty = 'A'.
+    PERFORM add_row USING '40A' 'Form of documentary credit' 'AMENDMENT'.
+  ELSEIF gs_lc-lc_zzverty = 'C'.
+    PERFORM add_row USING '40A' 'Form of documentary credit' 'CLOSURE'.
+  ELSE.
+    PERFORM add_row USING '40A' 'Form of documentary credit' 'IRREVOCABLE'.
+  ENDIF.
+
+  CLEAR: lv_val, lv_dat.
+  IF gs_lc-expdate IS NOT INITIAL.
+    WRITE gs_lc-expdate TO lv_dat.
+  ENDIF.
+  CONCATENATE lv_dat gs_lc-place_of_expiry INTO lv_val SEPARATED BY space.
+  CONDENSE lv_val.
+  PERFORM add_row USING '31D' 'Date and place of expiry' lv_val.
+
+  PERFORM add_row USING '51A' 'Applicant Bank'      gv_hbkname.
+  PERFORM add_row USING '50'  'Applicant'           gs_lc-applicant.
+  PERFORM add_row USING ''    'Consignee'           gs_lc-consignee.
+  PERFORM add_row USING '59'  'Beneficiary'         gs_lc-beneficiary.
+  PERFORM add_row USING ''    'Beneficiary Contact' gs_lc-beneficiary_contact.
+
+*----------------------------------------------------------------------*
+* AMOUNT BREAKUP
+*----------------------------------------------------------------------*
+*----------------------------------------------------------------------*
+* AMOUNT BREAKUP
+*----------------------------------------------------------------------*
+  PERFORM add_section USING 'AMOUNT BREAKUP'.
+
+* this block is changed - 32B tag ab Amount of LC par hai (SWIFT 32B =
+* LC ka amount, Bank Letter PDF jaisa). Material row bina tag ke.
+  DATA: lv_tds_std TYPE zicg_ta_mmlcappl-less_tds.          "this line is new added
+
+  CLEAR: lv_val, lv_amt.
+  PERFORM fmt_amt USING gs_lc-amt_of_material CHANGING lv_amt.            "this line is changed - INR Lakh format
+*  CONCATENATE gs_lc-waers lv_amt INTO lv_val SEPARATED BY space.          "this line is removed - #9 INR nahi chahiye
+  IF gs_lc-waers = 'INR'.                                                   "this block is new added - #9 Domestic: sirf amount
+    lv_val = lv_amt.
+  ELSE.                                                                     "Foreign: currency ke saath (USD/ZAR...)
+    CONCATENATE gs_lc-waers lv_amt INTO lv_val SEPARATED BY space.
+  ENDIF.                                                                    "end of new block
+  PERFORM add_row USING '' 'Amount of Material' lv_val.     "this line is changed - 32B tag hataya
+
+  IF gs_lc-lc_category = 'FRGN'.                            "Foreign LC: sirf 4 rows
+
+*   Other Charges - zero ho tab bhi row dikhe
+    CLEAR: lv_val, lv_amt.
+    PERFORM fmt_amt USING gs_lc-othchrg CHANGING lv_amt.            "this line is changed - INR Lakh format
+    CONCATENATE gs_lc-waers lv_amt INTO lv_val SEPARATED BY space.
+    PERFORM add_row USING '' 'Other Charges' lv_val.
+
+    CLEAR: lv_val, lv_amt.
+    PERFORM fmt_amt USING gs_lc-amt_of_lc CHANGING lv_amt.            "this line is changed - INR Lakh format
+    CONCATENATE gs_lc-waers lv_amt INTO lv_val SEPARATED BY space.
+    PERFORM add_row USING '32B' 'Currency & Amount of Credit (Amount of LC)' lv_val.   "this line is changed - 32B yahan
+
+    PERFORM add_row USING '' 'Amount in Words' gs_lc-amt_in_word.
+
+  ELSE.                                                     "Domestic: poora breakup
+
+    CLEAR lv_lbl.
+    PERFORM build_gst_label USING ' ' CHANGING lv_lbl.
+    PERFORM add_amt USING '' lv_lbl gs_lc-add_gst.
+
+    PERFORM add_amt USING '' 'Sub Total' gs_lc-sub_total.
+
+*   this block is changed - TDS label dynamic: value exactly 0.1% ho
+*   tabhi '@0.1%' dikhe, manual (0 / koi aur) value par sirf 'Less: TDS'
+    lv_tds_std = gs_lc-amt_of_material * '0.001'.
+    IF gs_lc-less_tds IS NOT INITIAL AND gs_lc-less_tds = lv_tds_std.
+      lv_lbl = 'Less: TDS @0.1%'.
+    ELSE.
+      lv_lbl = 'Less: TDS'.
+    ENDIF.
+    PERFORM add_amt USING '' lv_lbl gs_lc-less_tds.
+
+    PERFORM add_amt_opt USING '' 'Less: Amount Advanced' gs_lc-amt_adv_minus.
+    PERFORM add_amt USING '' 'Balance Amount' gs_lc-balance_amt.
+
+    CLEAR lv_lbl.
+    PERFORM build_interest_label CHANGING lv_lbl.
+    PERFORM add_amt USING '' lv_lbl gs_lc-added_interest_amt.
+
+    CLEAR lv_lbl.
+    PERFORM build_gst_label USING 'X' CHANGING lv_lbl.
+    PERFORM add_amt USING '' lv_lbl gs_lc-add_gst_interest.
+
+    PERFORM add_amt USING '' 'Debit Note'                 gs_lc-debit_note.
+    PERFORM add_amt USING '' 'Less: TDS @10% on Interest' gs_lc-less_tds_10.     "this line is changed - Total Interest se pehle
+    PERFORM add_amt USING '' 'Total Interest'             gs_lc-total_interest.  "this line is changed - TDS 10% ke baad
+
+    CLEAR: lv_val, lv_amt.                                                       "this block is changed - currency ke saath, 32B tag
+    PERFORM fmt_amt USING gs_lc-amt_of_lc CHANGING lv_amt.            "this line is changed - INR Lakh format
+    CONCATENATE gs_lc-waers lv_amt INTO lv_val SEPARATED BY space.
+    PERFORM add_row USING '32B' 'Currency & Amount of Credit (Amount of LC)' lv_val.
+
+    PERFORM add_row USING '' 'Amount in Words' gs_lc-amt_in_word.
+
+  ENDIF.                                                          "this line is new added
+
+* this block is changed - 39A / 39B / 39C ab sirf tab dikhenge jab
+* value maintain ho. Blank / NA / 0 par row print hi nahi hogi.
+* this block is changed - Bank Letter PDF jaisa: 39A = Tolerance %, 39C = VAR_IN_LC_AMT
+  CLEAR: lv_val, lv_amt.
+  IF gs_trn1-tolerance IS NOT INITIAL.
+    WRITE gs_trn1-tolerance TO lv_amt.
+    CONDENSE lv_amt.
+    CONCATENATE '+/-' lv_amt '%' INTO lv_val SEPARATED BY space.
+  ENDIF.
+  PERFORM add_row_opt USING '39A' 'Percentage Credit Amount Tolerance' lv_val.
+  PERFORM add_amt_opt USING '39B' 'Maximum Credit Amount'              gs_lc-maxamtboe.
+  PERFORM add_row_opt USING '39C' 'Additional Amounts Covered'         gs_lc-var_in_lc_amt.
+
+*----------------------------------------------------------------------*
+* CREDIT TERMS
+*----------------------------------------------------------------------*
+  PERFORM add_section USING 'CREDIT TERMS & CONDITIONS'.
+
+* this block is changed - field no. 41D se 41A kiya, aur Credit Mode
+* ki alag row hata kar uska description isi row mein merge kar diya
+  CLEAR: lv_val, lv_txt2.
+  PERFORM get_credit_mode_text CHANGING lv_txt2.
+  IF lv_txt2 IS INITIAL.
+    lv_val = gs_lc-credit_avl_by.
+  ELSE.
+    CONCATENATE gs_lc-credit_avl_by lv_txt2 INTO lv_val SEPARATED BY ' - '.
+  ENDIF.
+  CONDENSE lv_val.
+  PERFORM add_row USING '41A' 'Credit Available With / By' lv_val.
+
+  PERFORM add_row USING '42C' 'Usance of the Drafts'  gs_lc-usance_drafts.
+  PERFORM add_row USING '42A' 'Drafts To Be Drawn On' gs_lc-drafts_drawn.
+
+* this line is changed - 42P blank / NA hone par row hidden
+  PERFORM add_row_opt USING '42P' 'Deferred Payment, If Any' gs_lc-deferred_payment.
+
+* this block is changed - 43P / 43T mein code (A / NA) ki jagah
+* full description (Allowed / Not Allowed)
+  CLEAR lv_val.
+  PERFORM get_ship_text USING gs_trn1-partship CHANGING lv_val.
+  PERFORM add_row USING '43P' 'Partial Shipments' lv_val.
+
+  CLEAR lv_val.
+  PERFORM get_ship_text USING gs_trn1-tranship CHANGING lv_val.
+  PERFORM add_row USING '43T' 'Transhipment' lv_val.
+
+  PERFORM add_row USING '44A' 'Loading on board / dispatch from' gs_lc-shimpent_from.
+  PERFORM add_row USING '44B' 'For transportation to'            gs_lc-shimpent_to.
+
+* this line is changed - 44C ab ZICG_TA_LCAP_TRN-LASTSHIP se aayega
+* (screen 0100 wali Last Shipment Date), pehle blank aa raha tha
+  PERFORM add_date USING '44C' 'Latest Date of Shipment' gs_trn1-lastship.
+
+  PERFORM build_desc_45a_display.
+  PERFORM add_row USING '45A' 'Description of Goods / Services' lv_desc45a.
+* * this block is changed - 46A / 47A ab STXL se poora text padhkar
+* har clause ko ALAG ROW mein print karte hain (1., 2., 3. ...),
+* pehle sirf pehli line (ADDI_COND1/2 preview) hi aati thi
+  PERFORM add_long_text_rows USING '46A' 'Documents Required'
+                                   'Z46A' gs_lc-addi_cond1.
+
+  PERFORM add_long_text_rows USING '47A' 'Additional Conditions'
+                                   'Z47A' gs_lc-addi_cond2.
+  PERFORM add_row USING '71B' 'Charges'                 gs_lc-charges.
+  PERFORM add_row USING '48'  'Period for Presentation' gs_lc-doc_present.
+  PERFORM add_row USING '49'  'Confirmation Instructions' gs_lc-confirm_inst.
+  PERFORM add_row USING '57A' 'Credit to be Advised To' gs_lc-credit_to_advised.
+  PERFORM add_row USING '78'  'Instructions to Paying/Negotiating Bank' gs_lc-instruc_for_bnk.
+*  PERFORM add_row USING ''    'Incoterms'               gs_lc-incoterms.
+* this block is removed - 'Credit Mode' ki alag row, ab 41A mein merged hai
+
+*----------------------------------------------------------------------*
+* BENEFICIARY BANK DETAILS
+*----------------------------------------------------------------------*
+*  PERFORM add_section USING 'BENEFICIARY BANK DETAILS'.
+*
+*  PERFORM add_row USING '' 'Beneficiary through (Bank)' gs_bank-bank_name.
+*  PERFORM add_row USING '' 'Bank Branch'                gs_bank-branch.
+*  PERFORM add_row USING '' 'Account Number'             gs_bank-account_no.
+*  PERFORM add_row USING '' 'IFSC Code'                  gs_bank-ifsc_code.
+*  PERFORM add_row_opt USING '' 'SWIFT Code'               gs_bank-swift_code.   "this line is changed - blank hone par row hidden, ADD_ROW_OPT already defined
+*  PERFORM add_row USING '' 'Bank Contact Name'          gs_bank-contact_person.
+*  PERFORM add_row USING '' 'Bank Contact No'            gs_bank-contact_number.
+*  PERFORM add_row USING '' 'Bank Email ID'              gs_bank-email_id.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form TOP_OF_PAGE - LC REQUEST NOTE header block
+*&---------------------------------------------------------------------*
+FORM top_of_page.
+  DATA: lt_header TYPE slis_t_listheader,
+        ls_header TYPE slis_listheader,
+        lv_txt    TYPE char100.
+
+  "Main title
+  CLEAR ls_header.
+  ls_header-typ  = 'H'.
+  ls_header-info = 'LC REQUEST NOTE'.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Date'.
+  WRITE sy-datum TO lv_dat.
+  ls_header-info = lv_dat.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Internal LC No.'.
+  ls_header-info = gs_lc-lcintnum.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Company Code'.
+  ls_header-info = gs_lc-bukrs.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Division / Vertical'.
+  ls_header-info = gs_lc-vertical.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Project / Plant'.
+  ls_header-info = gv_plant.
+  APPEND ls_header TO lt_header.
+
+  CLEAR: ls_header, lv_txt.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Vendor'.
+  CONCATENATE gs_lc-lifnr '-' gv_vendnm INTO lv_txt SEPARATED BY space.
+  ls_header-info = lv_txt.
+  APPEND ls_header TO lt_header.
+
+* this block is removed - header se bhi PO Amount (Total) hataya
+*  CLEAR: ls_header, lv_amt, lv_txt.
+*  PERFORM fmt_amt USING gv_pototal CHANGING lv_amt.
+*  ls_header-typ  = 'S'.
+*  ls_header-key  = 'PO Amount (Total)'.
+*  CONCATENATE gs_lc-waers lv_amt INTO lv_txt SEPARATED BY space.
+*  ls_header-info = lv_txt.
+*  APPEND ls_header TO lt_header.
+
+  CLEAR: ls_header, lv_amt, lv_txt.
+  PERFORM fmt_amt USING gs_lc-amt_of_lc CHANGING lv_amt.            "this line is changed - INR Lakh format
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Amount of LC'.
+  CONCATENATE gs_lc-waers lv_amt INTO lv_txt SEPARATED BY space.
+  ls_header-info = lv_txt.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Requested By'.
+  ls_header-info = gv_reqname.
+  APPEND ls_header TO lt_header.
+
+  CALL FUNCTION 'REUSE_ALV_COMMENTARY_WRITE'
+    EXPORTING
+      it_list_commentary = lt_header.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_DESC_45A_DISPLAY - report mein hi PO/PI detail append
+*&---------------------------------------------------------------------*
+FORM build_desc_45a_display.
+
+  DATA: lv_line TYPE char250,
+        lv_dat2 TYPE char10.
+
+  CLEAR lv_desc45a.
+  lv_desc45a = gs_lc-desc_of_goods.
+  CONDENSE lv_desc45a.
+
+  LOOP AT gt_trn INTO gs_trn.
+    CLEAR: lv_line, lv_dat2.
+    IF gs_trn-aedat IS NOT INITIAL.
+      WRITE gs_trn-aedat TO lv_dat2.
+    ENDIF.
+
+    CONCATENATE 'as per PO' gs_trn-ebeln 'Dated' lv_dat2
+      INTO lv_line SEPARATED BY space.
+
+    IF gs_trn-perin IS NOT INITIAL.
+      CLEAR lv_dat2.
+      IF gs_trn-perdt IS NOT INITIAL.
+        WRITE gs_trn-perdt TO lv_dat2.
+      ENDIF.
+      CONCATENATE lv_line ', PI No.' gs_trn-perin 'Date' lv_dat2
+        INTO lv_line SEPARATED BY space.
+    ENDIF.
+
+    IF lv_desc45a IS INITIAL.
+      lv_desc45a = lv_line.
+    ELSE.
+      CONCATENATE lv_desc45a lv_line INTO lv_desc45a SEPARATED BY '; '.
+    ENDIF.
+  ENDLOOP.
+
+* this block is new added - Incoterms ko bhi 45A ke last mein append
+* karo, jaise "...Date 07.04.2026 on FOR Destination."
+  IF gs_lc-incoterms IS NOT INITIAL.
+    CONCATENATE lv_desc45a 'on' gs_lc-incoterms
+      INTO lv_desc45a SEPARATED BY space.
+  ENDIF.
+
+ENDFORM.
+*&---------------------------------------------------------------------*
+*& Form ADD_LONG_TEXT_ROWS                 "this FORM is new added
+*& 46A / 47A jaise SWIFT fields ka poora STXL text padhta hai aur
+*& har line ko ALV mein ALAG ROW banata hai.
+*& Field No. sirf pehli row par print hota hai, baaki lines blank
+*& field-no ke saath continue hoti hain.
+*& p_fallback = agar text object mein kuch na mile to screen wala
+*& single-line preview (ADDI_COND1 / ADDI_COND2) print kar do.
+*&---------------------------------------------------------------------*
+FORM add_long_text_rows USING p_no       TYPE any        "this line is new added
+                              p_name     TYPE any        "this line is new added
+                              p_tdid     TYPE thead-tdid "this line is new added
+                              p_fallback TYPE any.       "this line is new added
+
+  DATA: lt_lines  TYPE TABLE OF tline,
+        ls_line   TYPE tline,
+        lv_no     TYPE char6,
+        lv_name   TYPE char60,
+        lv_cnt    TYPE i,
+        lv_txt    TYPE char250,
+        lv_tdname TYPE thead-tdname.   "this line is new added - READ_TEXT ka NAME CHAR70 hona chahiye
+
+  REFRESH lt_lines.
+
+  CLEAR lv_tdname.                     "this line is new added
+  lv_tdname = gs_lc-lcintnum.          "this line is new added
+
+  CALL FUNCTION 'READ_TEXT'
+    EXPORTING
+      id        = p_tdid
+      language  = sy-langu
+      name      = lv_tdname            "this line is changed - tha gs_lc-lcintnum (CHAR10), dump aa raha tha
+      object    = 'ZLC'
+    TABLES
+      lines     = lt_lines
+    EXCEPTIONS
+      not_found = 1
+      OTHERS    = 2.
+
+* text hi nahi mila -> purana single-line behaviour
+  IF sy-subrc <> 0 OR lt_lines[] IS INITIAL.
+    PERFORM add_row USING p_no p_name p_fallback.
+    RETURN.
+  ENDIF.
+
+  CLEAR lv_cnt.
+  LOOP AT lt_lines INTO ls_line.
+
+    lv_txt = ls_line-tdline.
+    CONDENSE lv_txt.
+    CHECK lv_txt IS NOT INITIAL.      "khaali lines skip
+
+    lv_cnt = lv_cnt + 1.
+
+    IF lv_cnt = 1.
+      lv_no   = p_no.                 "46A / 47A sirf pehli row par
+      lv_name = p_name.
+    ELSE.
+      CLEAR: lv_no, lv_name.          "continuation rows
+    ENDIF.
+
+    PERFORM add_row USING lv_no lv_name lv_txt.
+
+  ENDLOOP.
+
+* saari lines khaali thi
+  IF lv_cnt = 0.
+    PERFORM add_row USING p_no p_name p_fallback.
+  ENDIF.
+
+ENDFORM.                    " ADD_LONG_TEXT_ROWS
+
+*&---------------------------------------------------------------------*
+*& Form DISPLAY_ALV
+*&---------------------------------------------------------------------*
+FORM display_alv.
+  DATA: lt_fieldcat TYPE slis_t_fieldcat_alv,
+        ls_fieldcat TYPE slis_fieldcat_alv,
+        ls_layout   TYPE slis_layout_alv,
+        lv_title    TYPE lvc_title,
+        lv_repid    TYPE sy-repid.
+
+* this block is new added - IT_OUT (jisme T_COLOR field hai) ko seedha
+* export nahi karte, kyunki calling program ka structure usse match
+* nahi karta (IMPORT type-strict hai). Sirf 3 matching fields wali
+* alag table banakar export karo.
+  TYPES: BEGIN OF ty_req_slip_exp,
+           field_no   TYPE char6,
+           field_name TYPE char60,
+           content    TYPE char250,
+         END OF ty_req_slip_exp.
+  DATA: lt_slip_exp TYPE TABLE OF ty_req_slip_exp,
+        ls_slip_exp TYPE ty_req_slip_exp.
+
+  LOOP AT it_out INTO wa_out.
+    CLEAR ls_slip_exp.
+    ls_slip_exp-field_no   = wa_out-field_no.
+    ls_slip_exp-field_name = wa_out-field_name.
+    ls_slip_exp-content    = wa_out-content.
+    APPEND ls_slip_exp TO lt_slip_exp.
+  ENDLOOP.
+
+  EXPORT it_out = lt_slip_exp TO MEMORY ID 'ZLC_REQ_SLIP_DATA'.
+
+  lv_repid = sy-repid.
+
+  CLEAR ls_fieldcat.
+  ls_fieldcat-fieldname = 'FIELD_NO'.
+  ls_fieldcat-seltext_m = 'Field No.'.
+  ls_fieldcat-outputlen = 8.
+  APPEND ls_fieldcat TO lt_fieldcat.
+
+  CLEAR ls_fieldcat.
+  ls_fieldcat-fieldname = 'FIELD_NAME'.
+  ls_fieldcat-seltext_m = 'Field Name'.
+  ls_fieldcat-outputlen = 50.        "this line is changed - GST/Interest ke lambe label ke liye
+*  ls_fieldcat-emphasize = 'C100'.          "this line is removed - #8 BG jaisa: sirf heading rows highlight
+  APPEND ls_fieldcat TO lt_fieldcat.
+
+  CLEAR ls_fieldcat.
+  ls_fieldcat-fieldname = 'CONTENT'.
+  ls_fieldcat-seltext_m = 'Content and Options'.
+  ls_fieldcat-outputlen = 90.
+  APPEND ls_fieldcat TO lt_fieldcat.
+
+  CLEAR ls_layout.
+  ls_layout-zebra             = 'X'.
+  ls_layout-colwidth_optimize = 'X'.
+  ls_layout-coltab_fieldname  = 'T_COLOR'.
+
+  CONCATENATE 'LC Request Letter -' p_lcno INTO lv_title SEPARATED BY space.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY'
+    EXPORTING
+      i_callback_program     = lv_repid
+      i_callback_top_of_page = 'TOP_OF_PAGE'
+      i_grid_title           = lv_title
+      is_layout              = ls_layout
+      it_fieldcat            = lt_fieldcat
+    TABLES
+      t_outtab               = it_out
+    EXCEPTIONS
+      program_error          = 1
+      OTHERS                 = 2.
+
+  IF sy-subrc <> 0.
+    MESSAGE 'Error in ALV display' TYPE 'I'.
+  ENDIF.
+ENDFORM.

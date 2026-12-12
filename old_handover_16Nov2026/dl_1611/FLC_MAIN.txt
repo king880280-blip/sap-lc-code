@@ -1,0 +1,13 @@
+*&---------------------------------------------------------------------*
+*& Module Pool      ZICG_PRG_APLC_FLCACPT
+*&---------------------------------------------------------------------*
+*&
+*&---------------------------------------------------------------------*
+PROGRAM ZICG_PRG_APLC_FLCACPT.
+
+
+INCLUDE zicg_prg_aplc_flcacpt_top.
+INCLUDE zicg_prg_aplc_flcacpt_class.
+INCLUDE zicg_prg_aplc_flcacpt_pbo.
+INCLUDE zicg_prg_aplc_flcacpt_pai.
+INCLUDE zicg_prg_aplc_flcacpt_f01.

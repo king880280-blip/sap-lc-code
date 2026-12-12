@@ -1,0 +1,2637 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_FLCACPT_F01
+*&---------------------------------------------------------------------*
+
+FORM build_alv_0100.
+  PERFORM determine_user_role.
+  IF gv_role IS INITIAL.                 " this block is new added - ZZBOE_REL nahi / FLC role nahi
+    LEAVE PROGRAM.
+  ENDIF.
+  PERFORM select_flcreq_worklist.
+
+  IF go_cc_alv IS NOT BOUND.
+    CREATE OBJECT go_cc_alv
+      EXPORTING
+        container_name = 'CC_ALV_0100'.
+    CREATE OBJECT go_alv_grid
+      EXPORTING
+        i_parent = go_cc_alv.
+
+    CREATE OBJECT go_event_handler.
+    SET HANDLER go_event_handler->handle_double_click FOR go_alv_grid.
+    SET HANDLER go_event_handler->handle_hotspot_click FOR go_alv_grid.   " this line is new added
+
+    DATA: lt_fcat TYPE lvc_t_fcat.
+
+* this block is new added - i_structure_name se ab kaam nahi chalega
+* kyunki GT_FLCREQ_ALV ab ZICG_TA_FLCREQ + STATUS_TEXT wala custom
+* type hai, DDIC structure nahi. Isliye fieldcatalog auto-generate
+* karo GT_FLCREQ_ALV ke actual runtime structure se.
+    CALL FUNCTION 'LVC_FIELDCATALOG_MERGE'
+      EXPORTING
+        i_structure_name = 'ZICG_TA_FLCREQ'
+      CHANGING
+        ct_fieldcat      = lt_fcat.
+
+    " this block is new added - Req No par single click (hotspot), BoE jaisa
+    LOOP AT lt_fcat ASSIGNING FIELD-SYMBOL(<fs_fcat>).
+      IF <fs_fcat>-fieldname = 'REQNO'.
+        <fs_fcat>-hotspot = 'X'.
+      ENDIF.
+    ENDLOOP.
+
+    APPEND VALUE lvc_s_fcat( fieldname = 'STATUS_TEXT'
+                           coltext   = 'Status'
+                           outputlen = 20 ) TO lt_fcat.
+
+    " this line is new added - kiske paas pending hai (level naam ZBOE_REL_LVL se)
+    APPEND VALUE lvc_s_fcat( fieldname = 'PENDING_WITH'
+                             coltext   = 'Pending With'
+                             outputlen = 20 ) TO lt_fcat.
+
+    " this line is new added - supplier name column
+    APPEND VALUE lvc_s_fcat( fieldname = 'NAME1'
+                             coltext   = 'Supplier Name'
+                             outputlen = 25 ) TO lt_fcat.
+
+    " this line is new added - external LC number column
+    APPEND VALUE lvc_s_fcat( fieldname = 'LCDOCNO'
+                             coltext   = 'External LC No'
+                             outputlen = 20 ) TO lt_fcat.
+
+    CALL METHOD go_alv_grid->set_table_for_first_display
+      CHANGING
+        it_outtab       = gt_flcreq_alv
+        it_fieldcatalog = lt_fcat.
+
+  ELSE.
+    go_alv_grid->refresh_table_display( ).
+  ENDIF.
+ENDFORM.
+
+FORM refresh_alv_0100.
+  PERFORM select_flcreq_worklist.
+  go_alv_grid->refresh_table_display( ).
+ENDFORM.
+
+" this FORM is new added - double click / Req No hotspot dono yahi se screen 300 kholte hain
+FORM open_flc_request USING pv_index TYPE i.
+  DATA: ls_alv TYPE ty_flcreq_alv.
+
+  READ TABLE gt_flcreq_alv INTO ls_alv INDEX pv_index.
+  CHECK sy-subrc = 0.
+  gv_reqno = ls_alv-reqno.
+  PERFORM get_flc_request.
+  gv_mode = 'D'.
+  CALL SCREEN 300.
+  PERFORM refresh_alv_0100.              " this line is new added - approve/reject ke baad list turant update
+ENDFORM.
+
+" this FORM is new added - role-based worklist SELECT
+FORM select_flcreq_worklist.
+
+  DATA: lt_raw TYPE TABLE OF zicg_ta_flcreq.   "this line is new added
+
+  FREE: gt_flcreq_alv, lt_raw.
+  CASE gv_role.
+    WHEN c_role_maker.                                   " this line is changed - Maker ko saari requests (BoE jaisa), pehle sirf apni
+      SELECT * FROM zicg_ta_flcreq INTO TABLE lt_raw.
+    WHEN c_role_checker.
+      SELECT * FROM zicg_ta_flcreq INTO TABLE lt_raw
+        WHERE status = c_status_pend_chk.
+    WHEN c_role_finance.
+      SELECT * FROM zicg_ta_flcreq INTO TABLE lt_raw
+        WHERE status = c_status_pend_fin.
+    WHEN c_role_site.                                    " this block is new added - site sirf apne plants ki
+      IF gt_site_werks IS NOT INITIAL.
+        SELECT * FROM zicg_ta_flcreq INTO TABLE lt_raw
+          WHERE status = c_status_pend_site
+            AND werks IN gt_site_werks.
+      ENDIF.
+  ENDCASE.
+
+* this block is new added - raw status code ko readable text mein
+* convert karo, jaisa ZLC_BOE_APPROVAL/SHOW_MY_REQUESTS mein hota hai
+  LOOP AT lt_raw INTO DATA(ls_raw).
+    DATA(ls_alv) = CORRESPONDING ty_flcreq_alv( ls_raw ).
+    CASE ls_raw-status.
+      WHEN c_status_pend_chk. ls_alv-status_text = 'Pending Checker'.
+      WHEN c_status_pend_fin. ls_alv-status_text = 'Pending Finance'.
+      WHEN c_status_pend_site. ls_alv-status_text = 'Pending Site Posting'.   " this line is new added
+      WHEN c_status_posted.   ls_alv-status_text = 'Posted'.
+      WHEN c_status_rejected. ls_alv-status_text = 'Rejected'.
+      WHEN OTHERS.            ls_alv-status_text = 'Unknown'.
+    ENDCASE.
+
+    " this block is new added - Pending With = agle action wale level ka naam
+    DATA: lv_pend_lvl TYPE zboe_rel_lvl-rel_seq.
+    CLEAR lv_pend_lvl.
+    CASE ls_raw-status.
+      WHEN c_status_pend_chk.  lv_pend_lvl = '02'.
+      WHEN c_status_pend_fin.  lv_pend_lvl = '99'.
+      WHEN c_status_pend_site. lv_pend_lvl = gv_final_lvl.
+    ENDCASE.
+    IF lv_pend_lvl IS NOT INITIAL.
+      READ TABLE gt_lvl INTO DATA(ls_pend_lvl) WITH KEY rel_seq = lv_pend_lvl.
+      IF sy-subrc = 0.
+        ls_alv-pending_with = ls_pend_lvl-rel_name.
+      ENDIF.
+    ENDIF.
+
+    " this line is new added - supplier name lookup
+    SELECT SINGLE name1 FROM lfa1 INTO ls_alv-name1
+      WHERE lifnr = ls_raw-lifnr.
+
+    " this line is new added - external LC number lookup (latest version)
+    SELECT SINGLE lcdocno FROM zicg_ta_mmlcappl INTO ls_alv-lcdocno
+      WHERE lcintnum = ls_raw-lcintnum
+        AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                          WHERE lcintnum = ls_raw-lcintnum ).
+
+    APPEND ls_alv TO gt_flcreq_alv.
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM f4_lc_number.
+
+  TYPES: BEGIN OF ty_f4_lc,
+           lcintnum TYPE zicg_ta_mmlcappl-lcintnum,
+           lcdocno  TYPE zicg_ta_mmlcappl-lcdocno,
+           lifnr    TYPE zicg_ta_mmlcappl-lifnr,
+         END OF ty_f4_lc.
+
+  DATA: lt_ret TYPE TABLE OF ddshretval,
+        lt_flc TYPE TABLE OF ty_f4_lc.
+
+  " this block is changed - sirf woh LC jinka LATEST version Live hai (fetch_po_data jaisa check).
+  " Amendment pending (naya version approval mein) wale LC pe acceptance block hai, F4 mein bhi nahi.
+  TYPES: BEGIN OF ty_f4_all,
+           lcintnum  TYPE zicg_ta_mmlcappl-lcintnum,
+           versb     TYPE zicg_ta_mmlcappl-versb,
+           lc_status TYPE zicg_ta_mmlcappl-lc_status,
+           status    TYPE zicg_ta_mmlcappl-status,
+           lcdocno   TYPE zicg_ta_mmlcappl-lcdocno,
+           lifnr     TYPE zicg_ta_mmlcappl-lifnr,
+         END OF ty_f4_all.
+  DATA: lt_all TYPE TABLE OF ty_f4_all.
+
+  CLEAR lt_flc.
+
+  SELECT lcintnum, versb, lc_status, status, lcdocno, lifnr
+    FROM zicg_ta_mmlcappl
+    INTO TABLE @lt_all
+    WHERE lc_category = 'FRGN'.
+
+  SORT lt_all BY lcintnum ASCENDING versb DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_all COMPARING lcintnum.   " har LC ka sirf latest version
+  DELETE lt_all WHERE lc_status <> '99' OR status <> 'X'.
+  LOOP AT lt_all INTO DATA(ls_all).
+    APPEND VALUE ty_f4_lc( lcintnum = ls_all-lcintnum
+                           lcdocno  = ls_all-lcdocno
+                           lifnr    = ls_all-lifnr ) TO lt_flc.
+  ENDLOOP.
+
+  IF lt_flc IS INITIAL.
+    MESSAGE 'No Live Foreign LCs are available for selection.' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+    EXPORTING
+      retfield        = 'LCINTNUM'
+      dynpprog        = sy-repid
+      dynpnr          = sy-dynnr
+      dynprofield     = 'ZICG_TA_FLCREQ-LCINTNUM'
+      value_org       = 'S'
+    TABLES
+      value_tab       = lt_flc
+      return_tab      = lt_ret
+    EXCEPTIONS
+      parameter_error = 1
+      no_values_found = 2
+      OTHERS          = 3.
+
+  IF sy-subrc <> 0.
+    DATA: lv_subrc_c TYPE char2,
+          lv_f4msg   TYPE string.
+    lv_subrc_c = sy-subrc.
+    CONCATENATE 'F4 error. SY-SUBRC =' lv_subrc_c INTO lv_f4msg SEPARATED BY space.
+    MESSAGE lv_f4msg TYPE 'I'.
+  ENDIF.
+
+*  IF sy-subrc <> 0.
+*    MESSAGE |F4 error. SY-SUBRC = { sy-subrc }| TYPE 'I'.
+*  ENDIF.
+
+ENDFORM.
+
+
+*FORM f4_lc_number.
+*  " restrict F4 to Foreign, Live LCs only
+*  DATA: lt_ret TYPE TABLE OF ddshretval,
+*        lt_flc TYPE TABLE OF zicg_ta_mmlcappl.  " this line is new added
+*
+*  SELECT * FROM zicg_ta_mmlcappl
+*    INTO TABLE lt_flc
+*    WHERE lc_category = 'FRGN'
+*      AND lc_status   = '99'.
+*
+*  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+*    EXPORTING
+*      retfield    = 'LCINTNUM'
+*      dynpprog    = sy-repid
+*      dynpnr      = sy-dynnr
+*      dynprofield = 'ZICG_TA_FLCREQ-LCINTNUM'
+*      value_org   = 'S'
+*    TABLES
+*      value_tab   = lt_flc        " this line is new added
+*      return_tab  = lt_ret.
+*ENDFORM.
+
+FORM fetch_po_data.
+
+  " this block is new added - LC must be Live (Finance-approved) before
+  " a Foreign LC Acceptance request can be raised against it. Mirrors
+  " the same check in ZMM_LC_BOEASSIGN_PAI's get_lcassign module -
+  " this check was missing here, so a non-live LC's PO/vendor data was
+  " being fetched and shown on this screen.
+  DATA: lv_lc_status TYPE zicg_ta_mmlcappl-lc_status,
+        lv_lc_cat    TYPE zicg_ta_mmlcappl-lc_category,      "this line is new added
+        lv_lc_act    TYPE zicg_ta_mmlcappl-status.           "this line is new added
+
+  " this line is new added - LC no. bina zeros (10000236) bhi chale: aage zeros lagao
+  CALL FUNCTION 'CONVERSION_EXIT_ALPHA_INPUT'
+    EXPORTING
+      input  = zicg_ta_flcreq-lcintnum
+    IMPORTING
+      output = zicg_ta_flcreq-lcintnum.
+
+  " this block is new added - LC badla to pichhle LC ka saara data turant hatao, checks se PEHLE.
+  " (pehle naye LC par error aane se purana amount screen par reh jaata tha)
+  IF zicg_ta_flcreq-lcintnum <> gv_fetched_lc AND gv_mode <> 'E'.
+    CLEAR: zicg_ta_flcreq-ebeln, zicg_ta_flcreq-ebelp, zicg_ta_flcreq-bukrs,
+           zicg_ta_flcreq-lifnr, zicg_ta_flcreq-waers, zicg_ta_flcreq-werks,
+           zicg_ta_flcreq-prctr, zicg_ta_flcreq-dpamt_fc, zicg_ta_flcreq-dpamt_lc,
+           zicg_ta_flcreq-dpdat, zicg_ta_flcreq-wkurs,
+           gv_name1, gv_plantname, gv_lcdocno.
+  ENDIF.
+
+  CLEAR: lv_lc_status, lv_lc_cat, lv_lc_act.                 "this line is changed
+  SELECT SINGLE lc_status lc_category status FROM zicg_ta_mmlcappl   "this line is changed - status filter hataya, neeche check
+    INTO (lv_lc_status, lv_lc_cat, lv_lc_act)                "this line is changed
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND versb     = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                         WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+  IF sy-subrc <> 0.                                          "this block is new added
+    MESSAGE 'Invalid LC Number.' TYPE 'E'.
+  ENDIF.
+
+  " this block is new added - sirf Foreign LC allowed (F4 bypass karke type kiya ho tab bhi)
+  IF lv_lc_cat <> 'FRGN'.
+    MESSAGE 'This is not a Foreign LC. Acceptance cannot be raised.' TYPE 'E'.
+  ENDIF.
+
+  " this block is new added - ek LC = ek request: LC daalte hi batao (Submit tak intezaar nahi).
+  " Rejected request ho to nayi nahi - usi ko Edit karke resubmit (BoE jaisa).
+  IF gv_mode <> 'E'.
+    DATA: lv_ex_reqno  TYPE zicg_ta_flcreq-reqno,
+          lv_ex_status TYPE zicg_ta_flcreq-status.
+    CLEAR: lv_ex_reqno, lv_ex_status.
+    SELECT SINGLE reqno status FROM zicg_ta_flcreq
+      INTO (lv_ex_reqno, lv_ex_status)
+      WHERE lcintnum = zicg_ta_flcreq-lcintnum.
+    IF sy-subrc = 0.
+      IF lv_ex_status = c_status_rejected.
+        MESSAGE |Request { condense( |{ lv_ex_reqno ALPHA = OUT }| ) } of this LC was rejected. Please open it from the list and use Edit.| TYPE 'E'.
+      ELSE.
+        MESSAGE |This LC already has acceptance request { condense( |{ lv_ex_reqno ALPHA = OUT }| ) }. Only one is allowed.| TYPE 'E'.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+
+  IF lv_lc_status <> '99' OR lv_lc_act <> 'X'.               "this line is changed - amendment pending bhi block
+    MESSAGE 'This LC is not Live or has an amendment pending. Acceptance cannot be raised.' TYPE 'E'.   " this line is changed
+    CLEAR zicg_ta_flcreq-lcintnum.
+    RETURN.
+  ENDIF.
+
+  " this line is new added - fetch external LC number (latest version) for Screen 200 display
+  CLEAR gv_lcdocno.
+  SELECT SINGLE lcdocno FROM zicg_ta_mmlcappl
+    INTO gv_lcdocno
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                        WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+
+  " Stage 1 - only EBELN comes from LCAP_TRN; LIFNR/currency/rate come from EKKO
+  SELECT SINGLE ebeln FROM zicg_ta_lcap_trn
+    INTO zicg_ta_flcreq-ebeln
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum.
+
+  IF sy-subrc = 0.
+    " this line changed - WKURS removed from auto-fetch; Exchange Rate is now manual entry
+    " this line changed - DPAMT/DPDAT ab EKKO se nahi (zyada tar PO mein blank, aur PO ka DP poore PO ka hota hai)
+    SELECT SINGLE bukrs lifnr waers
+      FROM ekko
+      INTO (zicg_ta_flcreq-bukrs, zicg_ta_flcreq-lifnr, zicg_ta_flcreq-waers)
+      WHERE ebeln = zicg_ta_flcreq-ebeln.
+
+    " this block is new added - Amount = LC amount, Due date = aaj + usance days (bank ki maturity date
+    " Maker letter dekh ke sahi karega). Sirf LC badalne par default, taaki Maker ka edit Enter par na mite.
+    IF zicg_ta_flcreq-lcintnum <> gv_fetched_lc.
+      DATA: lv_lc_amt   TYPE zicg_ta_mmlcappl-amt_of_lc,
+            lv_usn_days TYPE zicg_ta_mmlcappl-zzusnc_days.
+      CLEAR: lv_lc_amt, lv_usn_days.
+      SELECT SINGLE amt_of_lc zzusnc_days FROM zicg_ta_mmlcappl
+        INTO (lv_lc_amt, lv_usn_days)
+        WHERE lcintnum = zicg_ta_flcreq-lcintnum
+          AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                            WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+      zicg_ta_flcreq-dpamt_fc = lv_lc_amt.
+      zicg_ta_flcreq-dpdat    = sy-datum + lv_usn_days.
+      CLEAR zicg_ta_flcreq-wkurs.        " this line is new added - blank rakho, Maker ko khud type karna hai
+      gv_fetched_lc = zicg_ta_flcreq-lcintnum.
+
+      " this block is new added - LC badla to purane PO ka item/plant hatao; PO mein sirf 1 item
+      " ho to wahi bhar do (plant, plant name, profit center saath mein), warna Maker F4 se chune
+      DATA: lt_ebelp TYPE TABLE OF ekpo-ebelp.
+      CLEAR: zicg_ta_flcreq-ebelp, zicg_ta_flcreq-werks, zicg_ta_flcreq-prctr, gv_plantname.
+      SELECT ebelp FROM ekpo INTO TABLE lt_ebelp
+        WHERE ebeln = zicg_ta_flcreq-ebeln
+          AND loekz = space.
+      IF lines( lt_ebelp ) = 1.
+        READ TABLE lt_ebelp INTO zicg_ta_flcreq-ebelp INDEX 1.
+        PERFORM fetch_item_data.
+      ENDIF.
+    ENDIF.
+*    SELECT SINGLE bukrs lifnr waers wkurs dpamt dpdat
+*      FROM ekko
+*      INTO (zicg_ta_flcreq-bukrs, zicg_ta_flcreq-lifnr, zicg_ta_flcreq-waers, zicg_ta_flcreq-wkurs,
+*            zicg_ta_flcreq-dpamt_fc, zicg_ta_flcreq-dpdat)
+*      WHERE ebeln = zicg_ta_flcreq-ebeln.
+
+    SELECT SINGLE name1 FROM lfa1 INTO gv_name1
+      WHERE lifnr = zicg_ta_flcreq-lifnr.
+  ELSE.
+    MESSAGE 'LC not linked to any PO / not eligible' TYPE 'E'.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - fires after Maker picks the PO item via F4
+FORM fetch_item_data.
+  SELECT SINGLE werks FROM ekpo
+    INTO zicg_ta_flcreq-werks
+    WHERE ebeln = zicg_ta_flcreq-ebeln
+      AND ebelp = zicg_ta_flcreq-ebelp.
+
+  IF sy-subrc = 0.
+    zicg_ta_flcreq-dpamt_lc = zicg_ta_flcreq-dpamt_fc * zicg_ta_flcreq-wkurs.
+    PERFORM derive_profit_center.
+    CLEAR gv_plantname.                                   " this line is new added - plant name screen pe
+    SELECT SINGLE name1 FROM t001w INTO gv_plantname
+      WHERE werks = zicg_ta_flcreq-werks.
+  ELSE.
+    MESSAGE 'Invalid PO item for this PO' TYPE 'E'.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - F4 for EBELP, restricted to items of the chosen PO
+FORM f4_po_item.
+  DATA: lt_ret TYPE TABLE OF ddshretval.
+
+  " this block is new added - only the columns we want in the F4 list, NOT full EKPO (crashes the GUI)
+  TYPES: BEGIN OF ty_po_item,
+           ebelp TYPE ekpo-ebelp,
+           matnr TYPE ekpo-matnr,
+           txz01 TYPE ekpo-txz01,
+           werks TYPE ekpo-werks,
+           menge TYPE ekpo-menge,
+         END OF ty_po_item.
+  DATA: lt_item TYPE TABLE OF ty_po_item.
+
+  IF zicg_ta_flcreq-ebeln IS INITIAL.
+    MESSAGE 'Enter LC number first so the PO can be determined' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  SELECT ebelp matnr txz01 werks menge
+    FROM ekpo INTO TABLE lt_item
+    WHERE ebeln = zicg_ta_flcreq-ebeln
+      AND loekz = space.
+
+  IF lt_item IS INITIAL.
+    MESSAGE 'No items found for this PO' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+    EXPORTING
+      retfield    = 'EBELP'
+      dynpprog    = sy-repid
+      dynpnr      = sy-dynnr
+      dynprofield = 'ZICG_TA_FLCREQ-EBELP'
+      value_org   = 'S'
+    TABLES
+      value_tab   = lt_item
+      return_tab  = lt_ret.
+ENDFORM.
+*FORM f4_po_item.
+*  DATA: lt_ret  TYPE TABLE OF ddshretval,
+*        lt_ekpo TYPE TABLE OF ekpo.
+*
+*  SELECT * FROM ekpo INTO TABLE lt_ekpo
+*    WHERE ebeln = zicg_ta_flcreq-ebeln.
+*
+*  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+*    EXPORTING
+*      retfield    = 'EBELP'
+*      dynpprog    = sy-repid
+*      dynpnr      = sy-dynnr
+*      dynprofield = 'ZICG_TA_FLCREQ-EBELP'
+*      value_org   = 'S'
+*    TABLES
+*      value_tab   = lt_ekpo
+*      return_tab  = lt_ret.
+*ENDFORM.
+
+FORM derive_profit_center.
+  SELECT SINGLE prctr FROM zmm_plantprofit
+    INTO zicg_ta_flcreq-prctr
+    WHERE werks = zicg_ta_flcreq-werks.
+ENDFORM.
+
+FORM validate_flc_submit.
+  CLEAR sy-subrc.
+
+  " this block is new added - WKURS ab manual hai, so Local amount yahan fresh recalculate
+  " karo, fetch_item_data ke purane snapshot pe bharosa mat karo
+  IF zicg_ta_flcreq-wkurs IS NOT INITIAL AND zicg_ta_flcreq-dpamt_fc IS NOT INITIAL.
+    zicg_ta_flcreq-dpamt_lc = zicg_ta_flcreq-dpamt_fc * zicg_ta_flcreq-wkurs.   "this line is new added
+  ENDIF.
+
+*  " ---- TEMP DEBUG - sab kuch ek sath dikhao ----
+*  DATA: lv_dbg_existing TYPE i,
+*        lv_dbg_msg      TYPE string.
+*
+*  SELECT SINGLE COUNT(*) FROM zicg_ta_flcreq
+*    INTO lv_dbg_existing
+*    WHERE bukrs    = zicg_ta_flcreq-bukrs
+*      AND lcintnum = zicg_ta_flcreq-lcintnum
+*      AND status  <> c_status_rejected.
+*
+*  lv_dbg_msg = |EBELN={ zicg_ta_flcreq-ebeln } EBELP={ zicg_ta_flcreq-ebelp } BUKRS={ zicg_ta_flcreq-bukrs } LIFNR={ zicg_ta_flcreq-lifnr } WERKS={ zicg_ta_flcreq-werks }|.
+*  MESSAGE lv_dbg_msg TYPE 'I'.
+*
+*  lv_dbg_msg = |WAERS={ zicg_ta_flcreq-waers } WKURS={ zicg_ta_flcreq-wkurs } DPAMT_FC={ zicg_ta_flcreq-dpamt_fc } DPDAT={ zicg_ta_flcreq-dpdat } PRCTR={ zicg_ta_flcreq-prctr }|.
+*  MESSAGE lv_dbg_msg TYPE 'I'.
+*
+*  lv_dbg_msg = |DUP_COUNT={ lv_dbg_existing } CHK1={ zicg_ta_flcreq-fl_ship_conf } CHK2={ zicg_ta_flcreq-fl_docs_bank } CHK3={ zicg_ta_flcreq-fl_goods_port } CHK4={ zicg_ta_flcreq-fl_no_discrep } ATTCH={ lines( it_attch ) }|.
+*  MESSAGE lv_dbg_msg TYPE 'I'.
+*  " ---- END TEMP DEBUG ----
+
+  " mandatory PO/vendor data must exist - blank means fetch_po_data
+  " didn't find a match in EKKO for this LC's linked PO
+  IF zicg_ta_flcreq-ebeln IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: EBELN initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'PO Number is missing - LC not linked to a valid PO' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-ebelp IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: EBELP initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'PO Item is missing - select the PO item via F4' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-bukrs IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: BUKRS initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Company Code is missing - PO/vendor data not found for this LC' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-lifnr IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: LIFNR initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Vendor is missing - PO/vendor data not found for this LC' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-werks IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: WERKS initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Plant is missing - check the selected PO item' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-waers IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: WAERS initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Currency is missing - PO/vendor data not found for this LC' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-wkurs IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: WKURS initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Exchange Rate is missing - enter the bank exchange rate' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - rate ab manual hai
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-dpamt_fc IS INITIAL OR zicg_ta_flcreq-dpamt_fc < 0.
+*    MESSAGE 'DEBUG-EXIT: DPAMT_FC initial' TYPE 'I'.       "this line is new added
+    MESSAGE 'Acceptance Amount is missing - enter the amount as per the bank letter' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - amount ab LC se / manual
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  " this block is new added - amount LC ke bank amount (interest sahit) se zyada nahi ho sakta
+  DATA: lv_lc_amt TYPE zicg_ta_mmlcappl-amt_of_lc,
+        lv_lc_bnk TYPE zicg_ta_mmlcappl-lcbnkamt.
+  SELECT SINGLE amt_of_lc lcbnkamt FROM zicg_ta_mmlcappl
+    INTO (lv_lc_amt, lv_lc_bnk)
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                        WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+  IF lv_lc_bnk < lv_lc_amt.
+    lv_lc_bnk = lv_lc_amt.
+  ENDIF.
+  IF zicg_ta_flcreq-dpamt_fc > lv_lc_bnk.
+    MESSAGE |Acceptance Amount cannot exceed the LC amount { lv_lc_bnk } { zicg_ta_flcreq-waers }| TYPE 'S' DISPLAY LIKE 'E'.
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-dpdat IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: DPDAT initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Due Date is missing - enter the maturity date as per the bank letter' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - due date ab bank maturity date
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  " this block is new added - bank ka BoE / bill ref, Finance isi se FBZ2 payment match karta hai
+  IF zicg_ta_flcreq-bank_ref IS INITIAL.
+    MESSAGE 'Bank Bill Ref No. is missing - enter the reference from the bank letter' TYPE 'S' DISPLAY LIKE 'E'.
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  IF zicg_ta_flcreq-prctr IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: PRCTR initial' TYPE 'I'.          "this line is new added
+    MESSAGE 'Profit Center is missing - check plant-to-profit-center mapping in ZMM_PLANTPROFIT' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  " one LC can have only ONE active acceptance request (Business
+  " Requirement CS-SMS-LC-FOR-01, Section 3.6). Rejected requests
+  " don't count, since a rejected request should be resubmittable.
+  " this block is changed - ab rejected request bhi ginti mein (usi ko Edit karke resubmit, BoE jaisa).
+  " Edit mode mein apni request chhod ke.
+  DATA: lv_existing TYPE i.
+
+  SELECT SINGLE COUNT(*) FROM zicg_ta_flcreq
+    INTO lv_existing
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND reqno   <> gv_reqno.
+
+  IF lv_existing > 0.
+    MESSAGE 'This LC already has an acceptance request. Only one is allowed.' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  " all 4 confirmation checkboxes are mandatory
+  IF zicg_ta_flcreq-fl_ship_conf IS INITIAL OR
+     zicg_ta_flcreq-fl_docs_bank IS INITIAL OR
+     zicg_ta_flcreq-fl_goods_port IS INITIAL OR
+     zicg_ta_flcreq-fl_no_discrep IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: checkbox initial' TYPE 'I'.       "this line is new added
+    MESSAGE 'All 4 checkboxes must be ticked' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  " at least one attachment is required
+  IF it_attch IS INITIAL.
+*    MESSAGE 'DEBUG-EXIT: no attachment' TYPE 'I'.          "this line is new added
+    MESSAGE 'At least one attachment is required' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - E se screen lock hoti thi
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+*  MESSAGE 'DEBUG-EXIT: all checks passed, subrc=0' TYPE 'I'.  "this line is new added
+  sy-subrc = 0.                                                "this line is new added - guarantee clean subrc, don't rely on last SELECT
+ENDFORM.
+
+*FORM validate_flc_submit.
+*  CLEAR sy-subrc.
+*
+*  " ---- TEMP DEBUG - sab kuch ek sath dikhao ----
+*  DATA: lv_dbg_existing TYPE i,
+*        lv_dbg_msg      TYPE string.
+*
+*  SELECT SINGLE COUNT(*) FROM zicg_ta_flcreq
+*    INTO lv_dbg_existing
+*    WHERE bukrs    = zicg_ta_flcreq-bukrs
+*      AND lcintnum = zicg_ta_flcreq-lcintnum
+*      AND status  <> c_status_rejected.
+*
+*  lv_dbg_msg = |EBELN={ zicg_ta_flcreq-ebeln } EBELP={ zicg_ta_flcreq-ebelp } BUKRS={ zicg_ta_flcreq-bukrs } LIFNR={ zicg_ta_flcreq-lifnr } WERKS={ zicg_ta_flcreq-werks }|.
+*  MESSAGE lv_dbg_msg TYPE 'I'.
+*
+*  lv_dbg_msg = |WAERS={ zicg_ta_flcreq-waers } WKURS={ zicg_ta_flcreq-wkurs } DPAMT_FC={ zicg_ta_flcreq-dpamt_fc } DPDAT={ zicg_ta_flcreq-dpdat } PRCTR={ zicg_ta_flcreq-prctr }|.
+*  MESSAGE lv_dbg_msg TYPE 'I'.
+*
+*  lv_dbg_msg = |DUP_COUNT={ lv_dbg_existing } CHK1={ zicg_ta_flcreq-fl_ship_conf } CHK2={ zicg_ta_flcreq-fl_docs_bank } CHK3={ zicg_ta_flcreq-fl_goods_port } CHK4={ zicg_ta_flcreq-fl_no_discrep } ATTCH={ lines( it_attch ) }|.
+*  MESSAGE lv_dbg_msg TYPE 'I'.
+*  " ---- END TEMP DEBUG ----
+*
+*  " mandatory PO/vendor data must exist - blank means fetch_po_data
+*  " didn't find a match in EKKO for this LC's linked PO
+*  IF zicg_ta_flcreq-ebeln IS INITIAL.
+*    MESSAGE 'PO Number is missing - LC not linked to a valid PO' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-ebelp IS INITIAL.
+*    MESSAGE 'PO Item is missing - select the PO item via F4' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-bukrs IS INITIAL.
+*    MESSAGE 'Company Code is missing - PO/vendor data not found for this LC' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-lifnr IS INITIAL.
+*    MESSAGE 'Vendor is missing - PO/vendor data not found for this LC' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-werks IS INITIAL.
+*    MESSAGE 'Plant is missing - check the selected PO item' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-waers IS INITIAL.
+*    MESSAGE 'Currency is missing - PO/vendor data not found for this LC' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-wkurs IS INITIAL.
+*    MESSAGE 'Exchange Rate is missing - PO/vendor data not found for this LC' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-dpamt_fc IS INITIAL.
+*    MESSAGE 'Down Payment Amount (FC) is missing - PO/vendor data not found for this LC' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-dpdat IS INITIAL.
+*    MESSAGE 'Down Payment Date is missing - PO/vendor data not found for this LC' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  IF zicg_ta_flcreq-prctr IS INITIAL.
+*    MESSAGE 'Profit Center is missing - check plant-to-profit-center mapping in ZMM_PLANTPROFIT' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  " one LC can have only ONE active acceptance request (Business
+*  " Requirement CS-SMS-LC-FOR-01, Section 3.6). Rejected requests
+*  " don't count, since a rejected request should be resubmittable.
+*  DATA: lv_existing TYPE i.
+*
+*  SELECT SINGLE COUNT(*) FROM zicg_ta_flcreq
+*    INTO lv_existing
+*    WHERE bukrs    = zicg_ta_flcreq-bukrs
+*      AND lcintnum = zicg_ta_flcreq-lcintnum
+*      AND status  <> c_status_rejected.
+**
+**  IF lv_existing > 0.
+**    MESSAGE 'This LC already has an acceptance request. Only one is allowed.' TYPE 'E'.
+**    sy-subrc = 4.
+**    RETURN.
+**  ENDIF.
+*
+*  " all 4 confirmation checkboxes are mandatory
+*  IF zicg_ta_flcreq-fl_ship_conf IS INITIAL OR
+*     zicg_ta_flcreq-fl_docs_bank IS INITIAL OR
+*     zicg_ta_flcreq-fl_goods_port IS INITIAL OR
+*     zicg_ta_flcreq-fl_no_discrep IS INITIAL.
+*    MESSAGE 'All 4 checkboxes must be ticked' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*  " at least one attachment is required
+*  IF it_attch IS INITIAL.
+*    MESSAGE 'At least one attachment is required' TYPE 'E'.
+*    sy-subrc = 4.
+*    RETURN.
+*  ENDIF.
+*
+*ENDFORM.
+
+FORM save_flc_request.
+  DATA: lv_reqno TYPE zflc_reqno.
+
+  " this block is new added - rejected request ka Edit -> usi Req No par resubmit (BoE jaisa)
+  IF gv_mode = 'E'.
+    PERFORM resubmit_flc_request.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'NUMBER_GET_NEXT'
+    EXPORTING
+      nr_range_nr             = '01'
+      object                  = 'ZFLCACPT'
+    IMPORTING
+      number                  = lv_reqno
+    EXCEPTIONS
+      interval_not_found      = 1
+      number_range_not_intern = 2
+      object_not_found        = 3
+      quantity_is_0           = 4
+      interval_overflow       = 5
+      buffer_overflow         = 6
+      OTHERS                  = 7.
+
+  IF sy-subrc NE 0.
+
+    CASE sy-subrc.
+      WHEN 1.
+        MESSAGE 'Number range interval 01 not found for ZFLCACPT' TYPE 'S' DISPLAY LIKE 'E'.
+      WHEN 2.
+        MESSAGE 'Number range ZFLCACPT is not maintained as internal' TYPE 'S' DISPLAY LIKE 'E'.
+      WHEN 3.
+        MESSAGE 'Number range object ZFLCACPT not found' TYPE 'S' DISPLAY LIKE 'E'.
+      WHEN 4.
+        MESSAGE 'Quantity for number range is zero' TYPE 'S' DISPLAY LIKE 'E'.
+      WHEN 5.
+        MESSAGE 'Number range interval exhausted' TYPE 'S' DISPLAY LIKE 'E'.
+      WHEN 6.
+        MESSAGE 'Number range buffer overflow' TYPE 'S' DISPLAY LIKE 'E'.
+      WHEN OTHERS.
+        MESSAGE |NUMBER_GET_NEXT failed. SY-SUBRC = { sy-subrc }| TYPE 'S' DISPLAY LIKE 'E'.
+    ENDCASE.
+
+    sy-subrc = 4.         "<-- ADDED: Force subrc to be 4 so the caller knows it failed
+    RETURN.
+  ENDIF.
+
+*  CALL FUNCTION 'NUMBER_GET_NEXT'
+*    EXPORTING
+*      nr_range_nr = '01'
+*      object      = 'ZFLCACPT'
+*    IMPORTING
+*      number      = lv_reqno
+*    EXCEPTIONS
+*      OTHERS      = 1.
+*  IF sy-subrc <> 0.
+*    MESSAGE 'Number range error - request not saved' TYPE 'E'.
+*    RETURN.
+*  ENDIF.
+
+  zicg_ta_flcreq-reqno  = lv_reqno.
+  zicg_ta_flcreq-status = c_status_pend_chk.
+  zicg_ta_flcreq-ernam  = sy-uname.
+  zicg_ta_flcreq-erdat  = sy-datum.
+  zicg_ta_flcreq-erzet  = sy-uzeit.
+  " this block is new added - GJAHR blank reh jaata tha; request ka fiscal year (Apr-Mar) bharo
+  CALL FUNCTION 'GET_CURRENT_YEAR'
+    EXPORTING
+      bukrs = zicg_ta_flcreq-bukrs
+      date  = sy-datum
+    IMPORTING
+      curry = zicg_ta_flcreq-gjahr.
+
+  INSERT zicg_ta_flcreq FROM zicg_ta_flcreq.
+
+  IF sy-subrc <> 0.                                              "this line is new added
+    MESSAGE |Insert failed for REQNO { lv_reqno } - SY-SUBRC = { sy-subrc }| TYPE 'S' DISPLAY LIKE 'E'.  "this line is new added
+    sy-subrc = 4.                                                "this line is new added
+    RETURN.                                                      "this line is new added
+  ENDIF.                                                         "this line is new added
+
+  " commit attachments from placeholder key '9999999999' to the real REQNO just generated
+  LOOP AT it_attch ASSIGNING FIELD-SYMBOL(<fs_attch>) WHERE record_key = '9999999999'.
+    <fs_attch>-record_key = lv_reqno.
+  ENDLOOP.
+  IF it_attch IS NOT INITIAL.
+    INSERT zicg_ta_flcatt FROM TABLE it_attch ACCEPTING DUPLICATE KEYS.   "this line is changed - duplicate key par dump nahi
+    IF sy-subrc <> 0.                                            "this line is new added
+      ROLLBACK WORK.                                             "this line is new added - header insert bhi wapas
+      MESSAGE |Attachment insert failed for REQNO { lv_reqno }| TYPE 'S' DISPLAY LIKE 'E'.  "this line is new added
+      sy-subrc = 4.                                               "this line is new added
+      RETURN.                                                     "this line is new added
+    ENDIF.                                                        "this line is new added
+  ENDIF.
+
+  gv_reqno = lv_reqno.
+  PERFORM insert_flc_hist USING 'SB'.
+  COMMIT WORK.                                   " this line is new added - request + attachments + history pakka save, mail ho ya na ho
+
+  PERFORM fetch_flc_mail_id USING '02'.          " this line is new added
+  PERFORM flc_submit_body.                       " this line is new added
+  PERFORM send_flc_mail USING 'X'.               " this line is changed - Checker ko attachments ke saath
+
+  DATA: lv_msg TYPE string.                              " this line is new added
+  lv_msg = |Request { condense( |{ lv_reqno ALPHA = OUT }| ) } has been submitted for Checker approval.|.   " this line is changed - leading zeros hataye
+  MESSAGE lv_msg TYPE 'S'.                                " this line changed - was generic text
+  sy-subrc = 0.                                           "this line is new added - guarantee clean subrc so caller's LEAVE TO SCREEN 100 fires
+ENDFORM.
+
+" this FORM is new added - Maker ne rejected request (04) Edit ki: usi Req No ko update karke
+" phir Checker (01) ke paas. Attachments poori list dobara save hoti hai (delete bhi ho sakti thi).
+FORM resubmit_flc_request.
+  DATA: lv_subrc TYPE sy-subrc,
+        lv_msg   TYPE string.
+
+  PERFORM lock_flc_request CHANGING lv_subrc.
+  IF lv_subrc <> 0.
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+  PERFORM check_flc_status USING c_status_rejected CHANGING lv_subrc.
+  IF lv_subrc <> 0.
+    PERFORM unlock_flc_request.
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  zicg_ta_flcreq-status = c_status_pend_chk.
+  CLEAR: zicg_ta_flcreq-rej_reason, zicg_ta_flcreq-rej_level,   " reason history (RJ) mein rehta hai
+         zicg_ta_flcreq-chk_name, zicg_ta_flcreq-chk_date,
+         zicg_ta_flcreq-fin_name, zicg_ta_flcreq-fin_date.
+  MODIFY zicg_ta_flcreq FROM zicg_ta_flcreq.
+  IF sy-subrc <> 0.
+    ROLLBACK WORK.
+    PERFORM unlock_flc_request.
+    MESSAGE 'Request could not be updated.' TYPE 'S' DISPLAY LIKE 'E'.
+    sy-subrc = 4.
+    RETURN.
+  ENDIF.
+
+  DELETE FROM zicg_ta_flcatt WHERE record_key = zicg_ta_flcreq-reqno.
+  LOOP AT it_attch ASSIGNING FIELD-SYMBOL(<fs_re_att>).
+    <fs_re_att>-record_key = zicg_ta_flcreq-reqno.
+  ENDLOOP.
+  IF it_attch IS NOT INITIAL.
+    INSERT zicg_ta_flcatt FROM TABLE it_attch ACCEPTING DUPLICATE KEYS.
+    IF sy-subrc <> 0.
+      ROLLBACK WORK.
+      PERFORM unlock_flc_request.
+      MESSAGE 'Attachments could not be saved. Request not resubmitted.' TYPE 'S' DISPLAY LIKE 'E'.
+      sy-subrc = 4.
+      RETURN.
+    ENDIF.
+  ENDIF.
+
+  PERFORM insert_flc_hist USING 'RS'.
+  COMMIT WORK.
+  PERFORM unlock_flc_request.
+
+  PERFORM fetch_flc_mail_id USING '02'.
+  PERFORM flc_resubmit_body.
+  PERFORM send_flc_mail USING 'X'.
+
+  lv_msg = |Request { condense( |{ zicg_ta_flcreq-reqno ALPHA = OUT }| ) } has been resubmitted for Checker approval.|.
+  MESSAGE lv_msg TYPE 'S'.
+  sy-subrc = 0.
+ENDFORM.
+
+" this FORM is new added - screen 300 par Maker ka Edit (sirf rejected request), BoE jaisa
+FORM start_flc_edit.
+  DATA: lv_status TYPE zicg_ta_flcreq-status,
+        lv_msg    TYPE string.
+
+  SELECT SINGLE status FROM zicg_ta_flcreq INTO lv_status
+    WHERE reqno = zicg_ta_flcreq-reqno.
+  IF gv_role <> c_role_maker OR lv_status <> c_status_rejected.
+    MESSAGE 'Only a rejected request can be edited.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  lv_msg = |Request { condense( |{ zicg_ta_flcreq-reqno ALPHA = OUT }| ) } was rejected. Reason: { zicg_ta_flcreq-rej_reason }|.
+  MESSAGE lv_msg TYPE 'I'.
+
+  gv_mode       = 'E'.
+  gv_reqno      = zicg_ta_flcreq-reqno.
+  gv_fetched_lc = zicg_ta_flcreq-lcintnum.   " LC wahi rahega, amount/due date/rate reset nahi
+  CALL SCREEN 200.
+  gv_mode = 'D'.
+  LEAVE TO SCREEN 0.                         " wapas list par (refresh ke saath)
+ENDFORM.
+
+
+
+
+
+" this FORM is new added - same upload technique as 008's upload_typed_attachment,
+" adapted: no versb/doc_type (FLC has no amendment cycle), record_key = REQNO or placeholder
+FORM upload_flc_attachment.
+  DATA : it_files    TYPE filetable,
+         wa_files    TYPE file_table,
+         wa_rc       TYPE i,
+         it_data_tab TYPE TABLE OF solix,
+         wa_data_tab TYPE solix,
+         lv_files    TYPE string,
+         lv_seq      TYPE i,
+         lv_key_base TYPE zicg_ta_flcatt-record_key.
+  FIELD-SYMBOLS <fs_x> TYPE x.
+
+  CALL METHOD cl_gui_frontend_services=>file_open_dialog
+    EXPORTING
+      window_title            = 'Select Files'
+    CHANGING
+      file_table              = it_files
+      rc                      = wa_rc
+    EXCEPTIONS
+      file_open_dialog_failed = 1
+      cntl_error              = 2
+      error_no_gui            = 3
+      not_supported_by_gui    = 4
+      OTHERS                  = 5.
+  IF sy-subrc <> 0.
+    EXIT.
+  ENDIF.
+
+  LOOP AT it_files INTO wa_files.
+    CLEAR wa_attch.
+    lv_files = wa_files-filename.
+    FREE it_data_tab.
+
+    CALL METHOD cl_gui_frontend_services=>gui_upload
+      EXPORTING
+        filename                = lv_files
+        filetype                = 'BIN'
+      CHANGING
+        data_tab                = it_data_tab
+      EXCEPTIONS
+        file_open_error         = 1
+        file_read_error         = 2
+        no_batch                = 3
+        gui_refuse_filetransfer = 4
+        invalid_type            = 5
+        no_authority            = 6
+        unknown_error           = 7
+        bad_data_format         = 8
+        header_not_allowed      = 9
+        separator_not_allowed   = 10
+        header_too_long         = 11
+        unknown_dp_error        = 12
+        access_denied           = 13
+        dp_out_of_memory        = 14
+        disk_full               = 15
+        dp_timeout              = 16
+        not_supported_by_gui    = 17
+        error_no_gui            = 18
+        OTHERS                  = 19.
+    IF sy-subrc <> 0.
+      CONTINUE.
+    ENDIF.
+
+    LOOP AT it_data_tab INTO wa_data_tab.
+      ASSIGN wa_data_tab TO <fs_x> CASTING.
+      CONCATENATE wa_attch-file_content <fs_x> INTO wa_attch-file_content IN BYTE MODE.
+    ENDLOOP.
+
+    SPLIT lv_files AT '\' INTO TABLE DATA(it_path) IN CHARACTER MODE.
+    DESCRIBE TABLE it_path LINES sy-tfill.
+    READ TABLE it_path INTO DATA(wa_path) INDEX sy-tfill.
+    IF sy-subrc EQ 0.
+      wa_attch-file_name = wa_path.
+
+      IF gv_reqno IS NOT INITIAL.          " this line is new added
+        lv_key_base = gv_reqno.
+      ELSE.
+        lv_key_base = '9999999999'.        " placeholder, same idea as 008's draft key
+      ENDIF.
+
+      " this block is changed - count+1 ki jagah MAX(seqno)+1, delete ke baad duplicate key nahi banegi
+      CLEAR lv_seq.
+      LOOP AT it_attch INTO DATA(ls_seq_chk) WHERE record_key = lv_key_base.
+        IF ls_seq_chk-seqno > lv_seq.
+          lv_seq = ls_seq_chk-seqno.
+        ENDIF.
+      ENDLOOP.
+      lv_seq = lv_seq + 1.
+
+      wa_attch-record_key  = lv_key_base.
+      wa_attch-seqno       = lv_seq.
+      wa_attch-uploaded_by = sy-uname.
+      wa_attch-uploaded_on = sy-datum.
+
+      READ TABLE it_attch WITH KEY record_key = lv_key_base
+                                    file_name  = wa_path TRANSPORTING NO FIELDS.
+      IF sy-subrc NE 0.
+        APPEND wa_attch TO it_attch.
+      ELSE.
+        MESSAGE 'File already attached' TYPE 'I'.
+      ENDIF.
+    ENDIF.
+    CLEAR wa_attch.
+  ENDLOOP.
+ENDFORM.
+
+" this FORM is new added - soft-delete selected rows, mirrors 008's sel-checkbox pattern
+FORM delete_flc_attachment.
+  DATA: lt_sel TYPE TABLE OF ty_flcatt_disp.
+  lt_sel = it_attach.
+  DELETE lt_sel WHERE sel IS INITIAL.
+
+  LOOP AT lt_sel INTO wa_attach.
+    DELETE it_attch WHERE seqno = wa_attach-seqno.
+  ENDLOOP.
+ENDFORM.
+
+
+
+" this FORM is new added - loads a request onto Screen 300, called from Screen 100 on selection
+FORM get_flc_request.
+  SELECT SINGLE * FROM zicg_ta_flcreq INTO zicg_ta_flcreq
+    WHERE reqno = gv_reqno.
+
+  SELECT SINGLE name1 FROM lfa1 INTO gv_name1
+    WHERE lifnr = zicg_ta_flcreq-lifnr.
+
+  CLEAR gv_plantname.                                     " this line is new added - plant name screen 300 pe
+  SELECT SINGLE name1 FROM t001w INTO gv_plantname
+    WHERE werks = zicg_ta_flcreq-werks.
+
+  CLEAR gv_lcdocno.                                       " this line is new added - external LC no. screen 300 pe
+  SELECT SINGLE lcdocno FROM zicg_ta_mmlcappl INTO gv_lcdocno
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                        WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+
+  FREE it_attch.
+  SELECT * FROM zicg_ta_flcatt INTO TABLE it_attch
+    WHERE record_key = zicg_ta_flcreq-reqno.
+ENDFORM.
+
+" this FORM is new added - Checker's Approve/Reject; pv_reject = 'X' for reject, space for approve
+FORM checker_decision USING pv_reject TYPE char1.
+  DATA: lt_fields      TYPE TABLE OF sval,
+        ls_field       TYPE sval,
+        lv_rc          TYPE char1,
+        lv_hist_action TYPE char2,
+        lv_subrc       TYPE sy-subrc,                  " this line is new added
+        lv_exp_status  TYPE zflc_status,               " this line is new added
+        lv_belnr_l     TYPE zicg_ta_flcpost-belnr_l.   " this line is new added
+
+  " this block is new added - lock + DB status re-check, taaki 2 users ek hi request pe action na le
+  PERFORM lock_flc_request CHANGING lv_subrc.
+  IF lv_subrc <> 0.
+    EXIT.
+  ENDIF.
+  CASE gv_role.                                        " this block is changed - site bhi reject kar sakta hai
+    WHEN c_role_finance.
+      lv_exp_status = c_status_pend_fin.
+    WHEN c_role_site.
+      lv_exp_status = c_status_pend_site.
+    WHEN OTHERS.
+      lv_exp_status = c_status_pend_chk.
+  ENDCASE.
+  PERFORM check_flc_status USING lv_exp_status CHANGING lv_subrc.
+  IF lv_subrc <> 0.
+    PERFORM unlock_flc_request.
+    LEAVE TO SCREEN 0.
+  ENDIF.
+
+  " this block is new added - Approve se pehle confirm popup (BoE jaisa), galat row par approve na ho
+  IF pv_reject IS INITIAL.
+    DATA: lv_ok TYPE char1.
+    PERFORM confirm_flc_action USING 'Approve' CHANGING lv_ok.
+    IF lv_ok IS INITIAL.
+      PERFORM unlock_flc_request.
+      EXIT.
+    ENDIF.
+  ENDIF.
+
+  " this block is new added - Leg 1 (KR) post ho chuka ho to reject nahi, warna KR bina reversal ke reh jaata
+  IF pv_reject = 'X'.
+    SELECT SINGLE belnr_l FROM zicg_ta_flcpost INTO lv_belnr_l
+      WHERE reqno = zicg_ta_flcreq-reqno.
+    IF lv_belnr_l IS NOT INITIAL.
+      MESSAGE |Liability document { lv_belnr_l } is already posted for this request. Press Post to retry Leg 2, or reverse { lv_belnr_l } first.| TYPE 'I'.
+      PERFORM unlock_flc_request.
+      EXIT.
+    ENDIF.
+  ENDIF.
+
+  IF pv_reject = 'X'.
+    ls_field-tabname   = 'ZICG_TA_FLCREQ'.
+    ls_field-fieldname = 'REJ_REASON'.
+    ls_field-fieldtext = 'Reason for Rejection'.
+    APPEND ls_field TO lt_fields.
+
+    CALL FUNCTION 'POPUP_GET_VALUES'
+      EXPORTING
+        popup_title = 'Reject Request'
+      IMPORTING
+        returncode  = lv_rc
+      TABLES
+        fields      = lt_fields.
+
+    IF lv_rc = 'A'.
+      PERFORM unlock_flc_request.             " this line is new added
+      EXIT.                                   " user cancelled the popup
+    ENDIF.
+
+    READ TABLE lt_fields INTO ls_field INDEX 1.
+    IF ls_field-value IS INITIAL.
+      MESSAGE 'Rejection reason is mandatory' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed
+      PERFORM unlock_flc_request.             " this line is new added
+      EXIT.
+    ENDIF.
+
+    zicg_ta_flcreq-rej_reason = ls_field-value.
+    zicg_ta_flcreq-status     = c_status_rejected.
+    zicg_ta_flcreq-rej_level  = COND #( WHEN gv_role = c_role_checker THEN '02'
+                                        WHEN gv_role = c_role_site    THEN gv_final_lvl
+                                        ELSE '99' ).   " this line is changed - site reject bhi
+    IF gv_role = c_role_finance.                   " this block is new added - Finance reject bhi record ho
+      zicg_ta_flcreq-fin_name = sy-uname.
+      zicg_ta_flcreq-fin_date = sy-datum.
+    ENDIF.
+    lv_hist_action = 'RJ'.
+  ELSEIF gv_role = c_role_finance.                 " this block is new added - Finance approve -> 05, site post karega (BoE jaisa)
+    zicg_ta_flcreq-status   = c_status_pend_site.
+    zicg_ta_flcreq-fin_name = sy-uname.
+    zicg_ta_flcreq-fin_date = sy-datum.
+    lv_hist_action = 'FA'.
+  ELSE.
+    zicg_ta_flcreq-status   = c_status_pend_fin.   " Checker approve -> 02, waits for Finance
+    zicg_ta_flcreq-chk_name = sy-uname.
+    zicg_ta_flcreq-chk_date = sy-datum.
+    lv_hist_action = 'CH'.
+  ENDIF.
+
+  MODIFY zicg_ta_flcreq FROM zicg_ta_flcreq.
+  PERFORM insert_flc_hist USING lv_hist_action.
+
+  COMMIT WORK.                                     " this line is new added - status + history pakka save, mail ho ya na ho
+  PERFORM unlock_flc_request.                      " this line is new added
+
+  DATA: lv_msg TYPE string.
+
+  IF pv_reject = 'X'.                             " this line is new added
+    PERFORM fetch_user_mail_id USING zicg_ta_flcreq-ernam.   " this line is new added
+    PERFORM flc_reject_body.                      " this line is new added
+    lv_msg = |Request { gv_reqno_txt } has been rejected.|.   " this line is changed - leading zeros hataye
+  ELSEIF gv_role = c_role_finance.                " this block is new added - Finance approve -> plant ke site user(s)
+    PERFORM fetch_flc_site_mail.
+    PERFORM flc_fin_approved_body.
+    lv_msg = |Request { gv_reqno_txt } has been approved and sent to the site for posting.|.
+  ELSE.                                            " this line is new added
+    PERFORM fetch_flc_mail_id USING '99'.          " this line is new added
+    PERFORM flc_approved_body.                     " this line is new added
+    lv_msg = |Request { gv_reqno_txt } has been approved and sent to Finance for approval.|.   " this line is changed - Finance ab approve karta hai, post site
+  ENDIF.                                           " this line is new added
+  IF pv_reject = 'X'.                              " this block is changed - reject mail maker ko bina attachment,
+    PERFORM send_flc_mail USING space.             " approve mail Finance ko attachments ke saath
+  ELSE.
+    PERFORM send_flc_mail USING 'X'.
+  ENDIF.
+
+  MESSAGE lv_msg TYPE 'S'.
+
+
+*  PERFORM send_flc_mail.                             " reuses your existing mail engine
+  LEAVE TO SCREEN 0.                               " this line is changed - was 100, nested CALL SCREEN dump se bachne ke liye
+ENDFORM.
+
+" this FORM is new added - Post button (ab Site user, BoE jaisa; naam purana hi rakha)
+FORM finance_post.
+  DATA: lv_subrc TYPE sy-subrc.
+  CLEAR: gv_belnr_l, gv_gjahr_l, gv_belnr_a, gv_gjahr_a, gv_errcnt.
+  REFRESH gt_log.
+
+  " this block is new added - lock + DB status re-check, taaki 2 users ek saath post na karein
+  PERFORM lock_flc_request CHANGING lv_subrc.
+  IF lv_subrc <> 0.
+    RETURN.
+  ENDIF.
+  PERFORM check_flc_status USING c_status_pend_site CHANGING lv_subrc.   " this line is changed - Finance approve ke baad 05
+  IF lv_subrc <> 0.
+    PERFORM unlock_flc_request.
+    LEAVE TO SCREEN 0.
+  ENDIF.
+
+  " this block is new added - Post se pehle confirm popup (BoE jaisa)
+  DATA: lv_ok TYPE char1.
+  PERFORM confirm_flc_action USING 'Post' CHANGING lv_ok.
+  IF lv_ok IS INITIAL.
+    PERFORM unlock_flc_request.
+    RETURN.
+  ENDIF.
+
+  PERFORM post_flc_acceptance USING zicg_ta_flcreq-reqno CHANGING lv_subrc.
+
+  IF lv_subrc = 0.
+    zicg_ta_flcreq-status   = c_status_posted.
+*    zicg_ta_flcreq-fin_name = sy-uname.            " this line is removed - FIN_NAME/DATE ab Finance approve pe; poster FLCPOST-CREATED_BY + history mein
+*    zicg_ta_flcreq-fin_date = sy-datum.
+    MODIFY zicg_ta_flcreq FROM zicg_ta_flcreq.
+    PERFORM insert_flc_hist USING 'AP'.
+    COMMIT WORK.                                    " this line is new added - status + history pakka save, mail ho ya na ho
+    PERFORM unlock_flc_request.                     " this line is new added
+
+    PERFORM fetch_user_mail_id USING zicg_ta_flcreq-ernam.   " this line is new added
+    " this block is new added - posting ki mail Finance (99) ko bhi CC mein, BoE jaisa
+    SELECT 'R' AS action, email_id AS email, name AS name, 'X' AS cc
+      FROM zicg_ta_lc_mail
+      APPENDING CORRESPONDING FIELDS OF TABLE @it_mail_id
+      WHERE bukrs     = @zicg_ta_flcreq-bukrs
+        AND rel_level = '99'.
+    PERFORM flc_posted_body.                       " this line is new added
+    PERFORM send_flc_mail USING space.              " this line is changed - maker ko bina attachment
+
+    DATA: lv_msg TYPE string.                               " this line is new added
+*    CONCATENATE 'Request' zicg_ta_flcreq-reqno
+*      'has been posted successfully. Liability document:' gv_belnr_l
+*      INTO lv_msg SEPARATED BY space.                         " this line is new added
+    lv_msg = |Request { gv_reqno_txt } posted. Liability: { gv_belnr_l } Acceptance Debit: { gv_belnr_a }|.   " this line is changed - zeros hataye, 'Advance' naam BR 3.5 ke hisaab se badla
+    MESSAGE lv_msg TYPE 'S'.
+    LEAVE TO SCREEN 0.                              " this line is changed - was 100
+  ELSE.
+    PERFORM unlock_flc_request.                     " this line is new added
+    PERFORM display_flc_post_log.
+    MESSAGE 'Posting failed - see log' TYPE 'I'.
+  ENDIF.
+ENDFORM.
+*FORM finance_post.
+*  zicg_ta_flcreq-status   = c_status_posted.
+*  zicg_ta_flcreq-fin_name = sy-uname.
+*  zicg_ta_flcreq-fin_date = sy-datum.
+*
+*  MODIFY zicg_ta_flcreq FROM zicg_ta_flcreq.
+*  PERFORM insert_flc_hist USING 'AP'.
+*  LEAVE TO SCREEN 100.
+*ENDFORM.
+
+" this FORM is new added - single insert point into the audit trail, used by all 3 actions
+FORM insert_flc_hist USING pv_action TYPE char2.
+  DATA: ls_hist TYPE zicg_ta_flchist,
+        lv_seq  TYPE zflc_seqno.
+
+  SELECT MAX( seqno ) FROM zicg_ta_flchist INTO lv_seq
+    WHERE reqno = zicg_ta_flcreq-reqno.
+  lv_seq = lv_seq + 1.
+
+  ls_hist-bukrs    = zicg_ta_flcreq-bukrs.
+  ls_hist-lcintnum = zicg_ta_flcreq-lcintnum.
+  ls_hist-reqno    = zicg_ta_flcreq-reqno.
+  ls_hist-seqno    = lv_seq.
+  ls_hist-action   = pv_action.
+  ls_hist-act_user = sy-uname.
+  ls_hist-act_date = sy-datum.
+  ls_hist-act_time = sy-uzeit.
+  ls_hist-remarks  = zicg_ta_flcreq-rej_reason.
+  INSERT zicg_ta_flchist FROM ls_hist.
+ENDFORM.
+
+" this FORM is new added - request lock (standard E_TABLE, no own lock object needed)
+" scope 1 = lock COMMIT WORK ke baad bhi rehta hai, sirf unlock_flc_request se hatega
+FORM lock_flc_request CHANGING pc_subrc TYPE sy-subrc.
+  DATA: lv_varkey TYPE rstable-varkey,
+        lv_user   TYPE sy-msgv1.
+
+  lv_varkey = |{ sy-mandt }{ zicg_ta_flcreq-reqno }|.
+  CALL FUNCTION 'ENQUEUE_E_TABLE'
+    EXPORTING
+      mode_rstable   = 'E'
+      tabname        = 'ZICG_TA_FLCREQ'
+      varkey         = lv_varkey
+      _scope         = '1'
+    EXCEPTIONS
+      foreign_lock   = 1
+      system_failure = 2
+      OTHERS         = 3.
+  pc_subrc = sy-subrc.
+  IF pc_subrc = 1.
+    lv_user = sy-msgv1.
+    MESSAGE |Request { condense( |{ zicg_ta_flcreq-reqno ALPHA = OUT }| ) } is being processed by { lv_user }. Please try again later.| TYPE 'S' DISPLAY LIKE 'E'.
+  ELSEIF pc_subrc <> 0.
+    MESSAGE 'Request could not be locked. Please try again.' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added
+FORM unlock_flc_request.
+  DATA: lv_varkey TYPE rstable-varkey.
+
+  lv_varkey = |{ sy-mandt }{ zicg_ta_flcreq-reqno }|.
+  CALL FUNCTION 'DEQUEUE_E_TABLE'
+    EXPORTING
+      mode_rstable = 'E'
+      tabname      = 'ZICG_TA_FLCREQ'
+      varkey       = lv_varkey
+      _scope       = '1'.
+ENDFORM.
+
+" this FORM is new added - list purani ho sakti hai, isliye action se pehle DB ka status dekho
+" this FORM is new added - "Approve FLC Request 32 - YOKOHAMA - 32,100.00 USD?" (BoE jaisa)
+FORM confirm_flc_action USING    pv_action TYPE clike
+                        CHANGING pc_ok     TYPE char1.
+  DATA: lv_amt TYPE char25,
+        lv_q   TYPE string,
+        lv_ans TYPE char1.
+
+  CLEAR pc_ok.
+  WRITE zicg_ta_flcreq-dpamt_fc TO lv_amt CURRENCY zicg_ta_flcreq-waers.
+  CONDENSE lv_amt.
+  DATA: lv_vend TYPE char20.                     " this line is new added - lamba naam popup mein beech se na toote
+  lv_vend = gv_name1.
+  lv_q = |{ pv_action } FLC Request { condense( |{ zicg_ta_flcreq-reqno ALPHA = OUT }| ) } - { lv_vend } - { lv_amt } { zicg_ta_flcreq-waers }|.
+  IF pv_action = 'Post'.
+    lv_q = |{ lv_q } to accounting?|.
+  ELSE.
+    lv_q = |{ lv_q }?|.
+  ENDIF.
+
+  CALL FUNCTION 'POPUP_TO_CONFIRM'
+    EXPORTING
+      titlebar              = 'Foreign LC Acceptance'
+      text_question         = lv_q
+      text_button_1         = 'Yes'
+      text_button_2         = 'No'
+      display_cancel_button = space
+    IMPORTING
+      answer                = lv_ans
+    EXCEPTIONS
+      OTHERS                = 1.
+  IF sy-subrc = 0 AND lv_ans = '1'.
+    pc_ok = 'X'.
+  ENDIF.
+ENDFORM.
+
+FORM check_flc_status USING    pv_expected TYPE zflc_status
+                      CHANGING pc_subrc    TYPE sy-subrc.
+  DATA: lv_status TYPE zflc_status.
+
+  SELECT SINGLE status FROM zicg_ta_flcreq INTO lv_status
+    WHERE reqno = zicg_ta_flcreq-reqno.
+  IF lv_status = pv_expected.
+    pc_subrc = 0.
+  ELSE.
+    pc_subrc = 4.
+    MESSAGE |Request { condense( |{ zicg_ta_flcreq-reqno ALPHA = OUT }| ) } has already been processed by another user. Please refresh the list.| TYPE 'S' DISPLAY LIKE 'E'.
+  ENDIF.
+ENDFORM.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+" this FORM is new added - reads control account + tax code (ours), BUPLA/SECCO (standard SAP)
+FORM get_flc_control_data.
+  SELECT SINGLE control_glacct mwskz
+    FROM zflc_ctrl_acct
+    INTO (gv_gkont, gv_mwskz)
+    WHERE bukrs = zicg_ta_flcreq-bukrs
+      AND werks = zicg_ta_flcreq-werks.
+  IF sy-subrc <> 0.
+    PERFORM add_log USING 'E' 'Control account config missing for this plant - contact Finance'.
+  ENDIF.
+
+  SELECT SINGLE bupla secco
+    FROM j_1i_bupla_secco
+    INTO (gv_bupla, gv_secco)
+    WHERE bukrs = zicg_ta_flcreq-bukrs
+      AND werks = zicg_ta_flcreq-werks.
+  IF sy-subrc <> 0.
+    PERFORM add_log USING 'E' 'Business Place/Section Code not maintained for this plant'.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - single insert point into the log table used by the posting engine
+FORM add_log USING pv_type TYPE char1 pv_text TYPE string.
+  gs_log-msgty = pv_type.
+  gs_log-text  = pv_text.
+  APPEND gs_log TO gt_log.
+  IF pv_type = 'E'.
+    gv_errcnt = gv_errcnt + 1.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - builds one FTPOST line
+FORM fill_post USING p_stype p_cnt p_fnam p_fval.
+  CLEAR gt_ftpost.
+  gt_ftpost-stype = p_stype.
+  gt_ftpost-count = p_cnt.
+  gt_ftpost-fnam  = p_fnam.
+  gt_ftpost-fval  = p_fval.
+  CONDENSE gt_ftpost-fval.
+  APPEND gt_ftpost.
+ENDFORM.
+
+" this FORM is new added - Leg 1 posting engine (proven, from posting-engine document)
+FORM do_posting_pi USING    pu_tcode TYPE tcode
+                            pu_label TYPE string
+                   CHANGING pc_belnr TYPE bkpf-belnr
+                            pc_gjahr TYPE bkpf-gjahr.
+  DATA: lv_msg TYPE string.
+  CLEAR: pc_belnr, pc_gjahr, e_msgid, e_msgno, e_msgty,
+         e_msgv1, e_msgv2, e_msgv3, e_msgv4, e_subrc.
+
+  CALL FUNCTION 'POSTING_INTERFACE_START'
+    EXPORTING
+      i_client   = sy-mandt
+      i_function = 'C'
+      i_mode     = c_post_mode
+      i_update   = 'S'
+      i_user     = sy-uname
+    EXCEPTIONS
+      OTHERS     = 6.
+  IF sy-subrc <> 0.
+    CONCATENATE pu_label ': POSTING_INTERFACE_START failed.' INTO gs_log-text.
+    PERFORM add_log USING 'E' gs_log-text.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'POSTING_INTERFACE_DOCUMENT'
+    EXPORTING
+      i_tcode   = pu_tcode
+      i_sgfunct = 'C'
+      i_no_auth = space
+    IMPORTING
+      e_msgid   = e_msgid
+      e_msgno   = e_msgno
+      e_msgty   = e_msgty
+      e_msgv1   = e_msgv1
+      e_msgv2   = e_msgv2
+      e_msgv3   = e_msgv3
+      e_msgv4   = e_msgv4
+      e_subrc   = e_subrc
+    TABLES
+      t_blntab  = gt_blntab
+      t_ftpost  = gt_ftpost
+      t_fttax   = gt_fttax
+    EXCEPTIONS
+      OTHERS    = 12.
+
+  IF e_msgid IS NOT INITIAL.
+    MESSAGE ID e_msgid TYPE 'S' NUMBER e_msgno
+            WITH e_msgv1 e_msgv2 e_msgv3 e_msgv4 INTO lv_msg.
+    CONCATENATE pu_label ':' lv_msg INTO gs_log-text SEPARATED BY space.
+    IF e_msgty = 'E' OR e_msgty = 'A'.
+      PERFORM add_log USING 'E' gs_log-text.
+    ELSE.
+      PERFORM add_log USING 'S' gs_log-text.
+    ENDIF.
+  ENDIF.
+
+  CALL FUNCTION 'POSTING_INTERFACE_END'
+    EXPORTING
+      i_bdcimmed = 'X'
+    EXCEPTIONS
+      OTHERS     = 2.
+
+  READ TABLE gt_blntab INDEX 1.
+  IF sy-subrc = 0 AND gt_blntab-belnr IS NOT INITIAL.
+    COMMIT WORK AND WAIT.
+    pc_belnr = gt_blntab-belnr.
+    pc_gjahr = gt_blntab-gjahr.
+    CONCATENATE pu_label 'POSTED. Document:' pc_belnr 'Year:' pc_gjahr
+           INTO gs_log-text SEPARATED BY space.
+    PERFORM add_log USING 'S' gs_log-text.
+  ELSE.
+    ROLLBACK WORK.
+    CONCATENATE pu_label ': no document number returned - rolled back.' INTO gs_log-text.
+    PERFORM add_log USING 'E' gs_log-text.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - Leg 1, Liability (KR / Sp.GL 'L')
+FORM post_leg1_liability.
+  DATA: lv_date  TYPE char10, lv_wrbtr TYPE char16,
+        lv_hwaer TYPE t001-waers,                              " this line is new added
+        lv_dmbtr TYPE bseg-dmbtr,                              " this line is new added
+        lv_fcamt TYPE char20,                                  " this line is new added
+        lv_rate  TYPE string,                                  " this line is changed - string (char mein trailing zero regex nahi chala)
+        lv_txt   TYPE string,                                  " this line is new added
+        lv_due   TYPE char8,                                   " this line is new added
+        lv_sgtxt TYPE bseg-sgtxt.                              " this line is new added
+
+  REFRESH: gt_ftpost, gt_fttax, gt_blntab.
+
+  " this block is changed - L leg ab company currency (INR) mein, jaisa Finance FV60 se manually karta hai.
+  " FC amount aur rate sirf line text mein; exchange difference payment (FBZ2) pe hi aata hai.
+  " INR = FC x Maker ka rate, wahi jo Leg 2 (F-48) us rate se banata hai, isliye control G/L net 0.
+  SELECT SINGLE waers FROM t001 INTO lv_hwaer
+    WHERE bukrs = zicg_ta_flcreq-bukrs.
+  lv_dmbtr = zicg_ta_flcreq-dpamt_fc * zicg_ta_flcreq-wkurs.
+  WRITE lv_dmbtr TO lv_wrbtr LEFT-JUSTIFIED CURRENCY lv_hwaer NO-GROUPING.
+  CONDENSE lv_wrbtr NO-GAPS.
+
+  " line text, Finance jaisa: "BOE DUE 16.01.27 USD 32100@87.35 PO 4100000198" (SGTXT 50 char)
+  " this block is changed - rate ke faltu zeros hatao, .00 wale decimals hatao, 50 se lamba ho to
+  " "BOE " hatao - taaki PO number poora rahe
+  WRITE zicg_ta_flcreq-dpamt_fc TO lv_fcamt LEFT-JUSTIFIED CURRENCY zicg_ta_flcreq-waers NO-GROUPING.
+  CONDENSE lv_fcamt NO-GAPS.
+  IF frac( zicg_ta_flcreq-dpamt_fc ) = 0.
+    REPLACE REGEX '[.,]0+$' IN lv_fcamt WITH ''.
+  ENDIF.
+  PERFORM flc_rate_text USING zicg_ta_flcreq-wkurs CHANGING lv_rate.
+  WRITE zicg_ta_flcreq-dpdat TO lv_due DD/MM/YY.
+  lv_txt = |BOE DUE { lv_due } { zicg_ta_flcreq-waers } { lv_fcamt }@{ lv_rate } PO { zicg_ta_flcreq-ebeln }|.
+  IF strlen( lv_txt ) > 50.
+    lv_txt = substring( val = lv_txt off = 4 ).
+  ENDIF.
+  lv_sgtxt = lv_txt.
+
+  PERFORM fill_post USING 'K' 1 'BKPF-BUKRS' zicg_ta_flcreq-bukrs.
+  PERFORM fill_post USING 'K' 1 'BKPF-BLART' 'KR'.
+  PERFORM fill_post USING 'K' 1 'BKPF-WAERS' lv_hwaer.                 " this line is changed - was PO currency
+  PERFORM fill_post USING 'K' 1 'BKPF-XBLNR' zicg_ta_flcreq-bank_ref.   " this line is changed - was LC int. no., Finance bank ref daalta hai
+
+  " this block is new added - header text = LC ka house bank naam, Finance jaisa ("UNION BANK OF INDIA")
+  DATA: lv_hbkid TYPE zicg_ta_mmlcappl-hbkid,
+        lv_banka TYPE bnka-banka,
+        lv_bktxt TYPE bkpf-bktxt.
+  SELECT SINGLE hbkid FROM zicg_ta_mmlcappl INTO lv_hbkid
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                        WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+  IF lv_hbkid IS NOT INITIAL.
+    SELECT SINGLE b~banka FROM t012 AS a
+      INNER JOIN bnka AS b ON b~banks = a~banks AND b~bankl = a~bankl
+      INTO lv_banka
+      WHERE a~bukrs = zicg_ta_flcreq-bukrs
+        AND a~hbkid = lv_hbkid.
+    lv_bktxt = lv_banka.
+    IF lv_bktxt IS NOT INITIAL.
+      PERFORM fill_post USING 'K' 1 'BKPF-BKTXT' lv_bktxt.
+    ENDIF.
+  ENDIF.
+  WRITE sy-datum TO lv_date.
+  PERFORM fill_post USING 'K' 1 'BKPF-BLDAT' lv_date.
+  PERFORM fill_post USING 'K' 1 'BKPF-BUDAT' lv_date.
+
+  PERFORM fill_post USING 'P' 1 'RF05A-NEWBS' '40'.
+  PERFORM fill_post USING 'P' 1 'RF05A-NEWKO' gv_gkont.
+  PERFORM fill_post USING 'P' 1 'BSEG-WRBTR'  lv_wrbtr.
+  PERFORM fill_post USING 'P' 1 'COBL-PRCTR'  zicg_ta_flcreq-prctr.
+  PERFORM fill_post USING 'P' 1 'BSEG-SGTXT'  lv_sgtxt.               " this line is new added
+
+  PERFORM fill_post USING 'P' 2 'RF05A-NEWBS' '39'.
+  PERFORM fill_post USING 'P' 2 'RF05A-NEWKO' zicg_ta_flcreq-lifnr.
+  PERFORM fill_post USING 'P' 2 'RF05A-NEWUM' 'L'.
+  PERFORM fill_post USING 'P' 2 'BSEG-WRBTR'  lv_wrbtr.
+  PERFORM fill_post USING 'P' 2 'BSEG-SGTXT'  lv_sgtxt.               " this line is new added
+  IF gv_mwskz IS NOT INITIAL.
+    PERFORM fill_post USING 'P' 2 'BSEG-MWSKZ' gv_mwskz.
+  ENDIF.
+  WRITE zicg_ta_flcreq-dpdat TO lv_date.
+  PERFORM fill_post USING 'P' 2 'BSEG-ZFBDT' lv_date.
+
+  PERFORM do_posting_pi USING 'FB01' 'Leg 1 (Liability / KR)'
+                     CHANGING gv_belnr_l gv_gjahr_l.
+ENDFORM.
+
+
+
+" this FORM is new added - Leg 2 (Advance / KZ, Sp.GL 'A') via CALL TRANSACTION F-48 (BDC)
+FORM post_leg2_advance.
+
+  DATA: lt_bdcdata TYPE TABLE OF bdcdata,
+        ls_bdcdata TYPE bdcdata,
+        ls_opt     TYPE ctu_params,
+        lt_msg     TYPE TABLE OF bdcmsgcoll,
+        ls_msg     TYPE bdcmsgcoll,
+        lv_betrag  TYPE bdcdata-fval,
+        lv_bldat   TYPE bdcdata-fval,
+        lv_zfbdt   TYPE bdcdata-fval,
+        lv_xblnr   TYPE bdcdata-fval,
+        lv_kursf   TYPE bdcdata-fval,                         " this line is new added
+        lv_msg     TYPE string.
+
+  WRITE zicg_ta_flcreq-dpamt_fc TO lv_betrag CURRENCY zicg_ta_flcreq-waers.
+  CONDENSE lv_betrag NO-GAPS.
+
+  WRITE sy-datum TO lv_bldat.
+  CONDENSE lv_bldat NO-GAPS.
+
+  WRITE zicg_ta_flcreq-dpdat TO lv_zfbdt.
+  CONDENSE lv_zfbdt NO-GAPS.
+
+  IF gv_belnr_l IS NOT INITIAL.
+    lv_xblnr = gv_belnr_l.
+  ELSE.
+    lv_xblnr = zicg_ta_flcreq-lcintnum.
+  ENDIF.
+
+  " ---- Dynpro 110 : header ----
+  CLEAR ls_bdcdata.
+  ls_bdcdata-program = 'SAPMF05A'. ls_bdcdata-dynpro = '110'. ls_bdcdata-dynbegin = 'X'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BDC_CURSOR'.  ls_bdcdata-fval = 'BKPF-BLDAT'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BKPF-BLDAT'.  ls_bdcdata-fval = lv_bldat.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BKPF-BUDAT'.  ls_bdcdata-fval = lv_bldat.   " this line is new added - Leg 1 jaisa posting date
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BKPF-BUKRS'.  ls_bdcdata-fval = zicg_ta_flcreq-bukrs.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BKPF-WAERS'.  ls_bdcdata-fval = zicg_ta_flcreq-waers.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  " this block is new added - same manual rate Leg 2 mein bhi
+  WRITE zicg_ta_flcreq-wkurs TO lv_kursf LEFT-JUSTIFIED.
+  CONDENSE lv_kursf NO-GAPS.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BKPF-KURSF'.  ls_bdcdata-fval = lv_kursf.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BKPF-XBLNR'.  ls_bdcdata-fval = lv_xblnr.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'RF05A-NEWKO'. ls_bdcdata-fval = zicg_ta_flcreq-lifnr.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'RF05A-UMSKZ'. ls_bdcdata-fval = 'A'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'RF05A-KONTO'. ls_bdcdata-fval = gv_gkont.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-PRCTR'.  ls_bdcdata-fval = zicg_ta_flcreq-prctr.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-WRBTR'.  ls_bdcdata-fval = lv_betrag.
+  APPEND ls_bdcdata TO lt_bdcdata.
+
+  " ---- Dynpro 304 : vendor line item ----
+  CLEAR ls_bdcdata.
+  ls_bdcdata-program = 'SAPMF05A'. ls_bdcdata-dynpro = '304'. ls_bdcdata-dynbegin = 'X'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-WRBTR'.  ls_bdcdata-fval = lv_betrag.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-MWSKZ'.  ls_bdcdata-fval = gv_mwskz.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'RF05A-XMWST'. ls_bdcdata-fval = 'X'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-ZFBDT'.  ls_bdcdata-fval = lv_zfbdt.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-EBELN'.  ls_bdcdata-fval = zicg_ta_flcreq-ebeln.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-EBELP'.  ls_bdcdata-fval = zicg_ta_flcreq-ebelp.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-BUPLA'.  ls_bdcdata-fval = gv_bupla.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BSEG-SECCO'.  ls_bdcdata-fval = gv_secco.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BDC_OKCODE'.  ls_bdcdata-fval = '/00'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+
+  " warning redisplays the SAME dynpro 304 - second Enter dismisses it, own dynbegin block needed
+  CLEAR ls_bdcdata.
+  ls_bdcdata-program = 'SAPMF05A'. ls_bdcdata-dynpro = '304'. ls_bdcdata-dynbegin = 'X'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BDC_OKCODE'.  ls_bdcdata-fval = '/00'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+
+  " ---- save ----
+  CLEAR ls_bdcdata.
+  ls_bdcdata-program = 'SAPMF05A'. ls_bdcdata-dynpro = '304'. ls_bdcdata-dynbegin = 'X'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+  CLEAR ls_bdcdata. ls_bdcdata-fnam = 'BDC_OKCODE'.  ls_bdcdata-fval = '=BU'.
+  APPEND ls_bdcdata TO lt_bdcdata.
+
+  ls_opt-dismode = c_post_mode.
+  ls_opt-updmode = 'S'.
+  ls_opt-defsize = 'X'.
+
+  CALL TRANSACTION 'F-48' USING lt_bdcdata
+                           OPTIONS FROM ls_opt
+                           MESSAGES INTO lt_msg.
+
+  LOOP AT lt_msg INTO ls_msg.
+    MESSAGE ID ls_msg-msgid TYPE 'S' NUMBER ls_msg-msgnr
+            WITH ls_msg-msgv1 ls_msg-msgv2 ls_msg-msgv3 ls_msg-msgv4
+            INTO lv_msg.
+    CONCATENATE 'Leg 2 (Acceptance Debit / KZ) :' lv_msg INTO gs_log-text SEPARATED BY space.
+    IF ls_msg-msgtyp = 'E' OR ls_msg-msgtyp = 'A'.
+      PERFORM add_log USING 'E' gs_log-text.
+    ELSEIF ls_msg-msgtyp = 'W'.
+      PERFORM add_log USING 'W' gs_log-text.
+    ELSE.
+      PERFORM add_log USING 'S' gs_log-text.
+    ENDIF.
+  ENDLOOP.
+
+  READ TABLE lt_msg INTO ls_msg WITH KEY msgid = 'F5' msgnr = '312'.
+  IF sy-subrc = 0.
+    gv_belnr_a = ls_msg-msgv1.
+    CALL FUNCTION 'GET_CURRENT_YEAR'                   " this line is changed - was sy-datum(4), Apr-Mar fiscal year
+      EXPORTING
+        bukrs = zicg_ta_flcreq-bukrs
+        date  = sy-datum
+      IMPORTING
+        curry = gv_gjahr_a.
+    CONCATENATE 'Leg 2 (Acceptance Debit / KZ) POSTED. Document:' gv_belnr_a
+           INTO gs_log-text SEPARATED BY space.
+    PERFORM add_log USING 'S' gs_log-text.
+  ELSE.
+    PERFORM add_log USING 'E'
+      'Leg 2 (Acceptance Debit / KZ): F5/312 not found - posting failed or doc number not captured.'.
+  ENDIF.
+
+ENDFORM.
+
+" this FORM is new added - writes both document numbers into ZICG_TA_FLCPOST
+FORM save_flc_post_record.
+  DATA: ls_post TYPE zicg_ta_flcpost.
+
+  ls_post-bukrs          = zicg_ta_flcreq-bukrs.
+  ls_post-reqno          = zicg_ta_flcreq-reqno.
+  ls_post-lcintnum       = zicg_ta_flcreq-lcintnum.
+  ls_post-ebeln          = zicg_ta_flcreq-ebeln.
+  ls_post-lifnr          = zicg_ta_flcreq-lifnr.
+  ls_post-belnr_l        = gv_belnr_l.
+  ls_post-gjahr_l        = gv_gjahr_l.
+  ls_post-belnr_a        = gv_belnr_a.
+  ls_post-gjahr_a        = gv_gjahr_a.
+  ls_post-control_glacct = gv_gkont.
+  ls_post-wrbtr          = zicg_ta_flcreq-dpamt_fc.
+  ls_post-dmbtr          = zicg_ta_flcreq-dpamt_lc.
+  ls_post-waers          = zicg_ta_flcreq-waers.
+  ls_post-wkurs          = zicg_ta_flcreq-wkurs.
+  ls_post-prctr          = zicg_ta_flcreq-prctr.
+  ls_post-mwskz          = gv_mwskz.
+  ls_post-bupla          = gv_bupla.
+  ls_post-secco          = gv_secco.
+  ls_post-accept_date    = sy-datum.
+  ls_post-created_by     = sy-uname.
+
+  INSERT zicg_ta_flcpost FROM ls_post.
+ENDFORM.
+
+
+
+
+" this FORM is changed - Leg 1 ke turant baad FLCPOST mein record; retry par sirf Leg 2
+" (pehle Leg 2 fail hone par dobara Post dabane se duplicate KR liability ban jaati thi)
+FORM post_flc_acceptance USING  pu_reqno  TYPE zflc_reqno
+                        CHANGING pc_subrc TYPE sy-subrc.
+  DATA: ls_post TYPE zicg_ta_flcpost,
+        lv_txt  TYPE string.
+  CLEAR: pc_subrc, ls_post.
+
+  SELECT SINGLE * FROM zicg_ta_flcpost INTO ls_post WHERE reqno = pu_reqno.
+  IF sy-subrc = 0 AND ls_post-belnr_a IS NOT INITIAL.
+    PERFORM add_log USING 'E' 'This request has already been posted.'.
+    pc_subrc = 4. RETURN.
+  ENDIF.
+
+  PERFORM get_flc_control_data.
+  IF gv_errcnt > 0.
+    pc_subrc = 4. RETURN.
+  ENDIF.
+
+  IF ls_post-belnr_l IS NOT INITIAL.
+    " Leg 1 pichhli baar post ho chuka tha - dobara mat karo, sirf Leg 2 retry
+    gv_belnr_l = ls_post-belnr_l.
+    gv_gjahr_l = ls_post-gjahr_l.
+    CONCATENATE 'Leg 1 already posted earlier (' gv_belnr_l ') - retrying Leg 2 only.'
+      INTO lv_txt SEPARATED BY space.
+    PERFORM add_log USING 'S' lv_txt.
+  ELSE.
+    PERFORM post_leg1_liability.
+    IF gv_belnr_l IS INITIAL.
+      pc_subrc = 4. RETURN.                        " log FINANCE_POST ke ELSE mein ek hi baar dikhega
+    ENDIF.
+    " Leg 1 ka record TURANT save karo, taaki retry par duplicate KR na bane
+    PERFORM save_flc_post_record.
+    COMMIT WORK.
+  ENDIF.
+
+  PERFORM post_leg2_advance.
+
+  IF gv_belnr_a IS INITIAL.
+    CONCATENATE 'HALF-POSTED: Leg 1' gv_belnr_l 'is posted, Leg 2 failed.'
+                'Fix the error and press Post again - only Leg 2 will be retried.'
+      INTO lv_txt SEPARATED BY space.
+    PERFORM add_log USING 'W' lv_txt.
+    pc_subrc = 8.
+    RETURN.
+  ENDIF.
+
+  UPDATE zicg_ta_flcpost
+     SET belnr_a = gv_belnr_a
+         gjahr_a = gv_gjahr_a
+   WHERE bukrs = zicg_ta_flcreq-bukrs
+     AND reqno = pu_reqno.
+  pc_subrc = 0.
+ENDFORM.
+
+
+" this FORM is changed - ab ZZFLC_REL nahi, domestic BoE wala ZZBOE_REL + ZBOE_REL_LVL (ek hi
+" parameter, user confuse na ho): 01 Maker, 02 Checker, 99 Finance, final level (IS_FINAL) = Site
+FORM determine_user_role.
+  DATA: ls_lvl   TYPE zboe_rel_lvl,
+        lt_werks TYPE TABLE OF werks_d,
+        ls_werks LIKE LINE OF gt_site_werks.
+
+  CLEAR: gv_role, gv_level, gv_final_lvl.
+  REFRESH: gt_lvl, gt_site_werks.
+
+  SELECT * FROM zboe_rel_lvl INTO TABLE gt_lvl.
+  READ TABLE gt_lvl INTO ls_lvl WITH KEY is_final = 'X'.
+  IF sy-subrc = 0.
+    gv_final_lvl = ls_lvl-rel_seq.
+  ENDIF.
+
+  GET PARAMETER ID 'ZZBOE_REL' FIELD gv_level.
+  IF gv_level IS INITIAL.
+    MESSAGE 'Parameter ZZBOE_REL is not maintained in your user profile (SU3).' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  READ TABLE gt_lvl INTO ls_lvl WITH KEY rel_seq = gv_level.
+  IF sy-subrc <> 0.
+    MESSAGE 'Your ZZBOE_REL level is not maintained in ZBOE_REL_LVL. Contact SAP team.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  CASE gv_level.
+    WHEN '01'.
+      gv_role = c_role_maker.
+    WHEN '02'.
+      gv_role = c_role_checker.
+    WHEN '99'.
+      gv_role = c_role_finance.
+    WHEN OTHERS.
+      IF ls_lvl-is_final = 'X'.
+        gv_role = c_role_site.
+        SELECT werks FROM zboe_site_user INTO TABLE lt_werks
+          WHERE uname = sy-uname.
+        LOOP AT lt_werks INTO DATA(lv_w).
+          CLEAR ls_werks.
+          ls_werks-sign   = 'I'.
+          ls_werks-option = 'EQ'.
+          ls_werks-low    = lv_w.
+          APPEND ls_werks TO gt_site_werks.
+        ENDLOOP.
+        IF gt_site_werks IS INITIAL.
+          MESSAGE 'You are not mapped to any plant for posting (ZBOE_SITE_USER).' TYPE 'S'.
+        ENDIF.
+      ELSE.
+        MESSAGE 'Your ZZBOE_REL level has no role in Foreign LC Acceptance.' TYPE 'S' DISPLAY LIKE 'E'.
+      ENDIF.
+  ENDCASE.
+ENDFORM.
+
+
+
+" alternative if POPUP_TO_DISPLAY_TEXT isn't available
+" this FORM is changed - WRITE module pool mein dikhta nahi tha, ab popup ALV mein log
+FORM display_flc_post_log.
+  DATA: lo_salv TYPE REF TO cl_salv_table.
+
+  CHECK gt_log IS NOT INITIAL.
+
+  TRY.
+      cl_salv_table=>factory(
+        IMPORTING r_salv_table = lo_salv
+        CHANGING  t_table      = gt_log ).
+
+      lo_salv->get_columns( )->get_column( 'MSGTY' )->set_medium_text( 'Type' ).
+      lo_salv->get_columns( )->get_column( 'TEXT' )->set_medium_text( 'Message' ).
+      lo_salv->get_columns( )->set_optimize( abap_true ).
+
+      lo_salv->set_screen_popup( start_column = 5  end_column = 150
+                                 start_line   = 3  end_line   = 18 ).
+      lo_salv->display( ).
+    CATCH cx_salv_msg cx_salv_not_found.
+  ENDTRY.
+ENDFORM.
+
+
+
+
+" this FORM is new added - downloads the selected attachment to a temp folder and opens it
+FORM display_flc_attachment.
+  DATA: lv_files  TYPE string,
+        l_len     TYPE i,
+        l_xstring TYPE xstring.
+
+  READ TABLE it_attach INTO wa_attach WITH KEY sel = 'X'.
+  IF sy-subrc NE 0.
+    MESSAGE 'Please select a file to display' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  " match on SEQNO, not file_name - FLCATT's real key, avoids ambiguity if two files share a name
+  READ TABLE it_attch INTO wa_attch WITH KEY seqno = wa_attach-seqno.
+  IF sy-subrc EQ 0.
+    l_xstring = wa_attch-file_content.
+    FREE lt_pdf.
+
+    CALL FUNCTION 'ENH_XSTRING_TO_TAB'
+      EXPORTING
+        im_xstring = l_xstring
+      IMPORTING
+        ex_data    = lt_pdf
+        ex_leng    = l_len.
+
+    IF lt_pdf[] IS NOT INITIAL.
+      lv_files = wa_attch-file_name.
+      CALL METHOD cl_gui_frontend_services=>show_document
+        EXPORTING
+          document_name         = lv_files
+          mime_type             = ''
+          data_length           = l_len
+        CHANGING
+          document_data         = lt_pdf
+        EXCEPTIONS
+          cntl_error            = 1
+          error_no_gui          = 2
+          bad_parameter         = 3
+          error_writing_data    = 4
+          error_starting_viewer = 5
+          unknown_mime_type     = 6
+          not_supported_by_gui  = 7
+          access_denied         = 8
+          no_authority          = 9
+          OTHERS                = 10.
+
+      IF sy-subrc <> 0.
+        MESSAGE 'Could not display the attachment' TYPE 'I'.   " this line is new added - your BG version left this blank
+      ENDIF.
+    ELSE.
+      MESSAGE 'File content is empty - cannot display' TYPE 'I'.  " this line is new added
+    ENDIF.
+  ELSE.
+    MESSAGE 'Attachment record not found' TYPE 'I'.               " this line is new added
+  ENDIF.
+ENDFORM.
+
+
+
+
+
+" this FORM is changed - ab LC/BoE wali hi table ZICG_TA_LC_MAIL (company code + level),
+" ZFLC_MAIL band. Ek level par kai email = PARTNER key se kai rows, sabko mail jaati hai.
+FORM fetch_flc_mail_id USING pv_level TYPE clike.
+  DATA: lv_lvl TYPE zicg_ta_lc_mail-rel_level.
+  lv_lvl = pv_level.
+  FREE it_mail_id.
+  SELECT 'R' AS action, email_id AS email, name AS name, ' ' AS cc
+    FROM zicg_ta_lc_mail
+    INTO CORRESPONDING FIELDS OF TABLE @it_mail_id
+    WHERE bukrs     = @zicg_ta_flcreq-bukrs
+      AND rel_level = @lv_lvl.
+
+  " mapping na ho to chupchaap mail skip hoti thi
+  IF it_mail_id IS INITIAL.
+    MESSAGE |No mail recipient for company code { zicg_ta_flcreq-bukrs } level { pv_level } in ZICG_TA_LC_MAIL. Mail not sent - inform the next approver.| TYPE 'I'.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - looks up a specific user's email (Maker notifications: reject/posted)
+FORM fetch_user_mail_id USING pv_uname TYPE sy-uname.
+  DATA: lv_email TYPE ad_smtpadr,
+        lv_name  TYPE char40.
+
+  SELECT SINGLE a~smtp_addr
+    FROM adr6 AS a
+    INNER JOIN usr21 AS b
+      ON b~mandt      EQ a~client
+     AND b~addrnumber EQ a~addrnumber
+     AND b~persnumber EQ a~persnumber
+    CLIENT SPECIFIED
+    INTO lv_email
+    WHERE b~mandt EQ sy-mandt
+      AND b~bname EQ pv_uname.
+
+  SELECT SINGLE name_first && ' ' && name_last
+    FROM v_usr_name INTO @lv_name
+    WHERE bname = @pv_uname.
+
+  FREE it_mail_id.
+  IF lv_email IS NOT INITIAL.
+    wa_mail_id-action = 'R'.
+    wa_mail_id-email  = lv_email.
+    wa_mail_id-name   = lv_name.
+    wa_mail_id-cc     = space.
+    APPEND wa_mail_id TO it_mail_id.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - Finance approve ke baad plant ke site user(s) ko mail (BoE ka FETCH_BOE_SITE_USER_MAIL jaisa)
+FORM fetch_flc_site_mail.
+  DATA: lt_uname TYPE TABLE OF zboe_site_user-uname,
+        lv_uname TYPE sy-uname,
+        lv_email TYPE ad_smtpadr.
+
+  FREE it_mail_id.
+  SELECT uname FROM zboe_site_user INTO TABLE lt_uname
+    WHERE werks = zicg_ta_flcreq-werks.
+  IF lt_uname IS INITIAL.
+    MESSAGE |No site user is mapped for plant { zicg_ta_flcreq-werks } in ZBOE_SITE_USER. Nobody can post this request until a site user is mapped.| TYPE 'I' DISPLAY LIKE 'W'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_uname INTO lv_uname.
+    CLEAR lv_email.
+    SELECT SINGLE a~smtp_addr
+      FROM adr6 AS a
+      INNER JOIN usr21 AS b
+        ON b~mandt      EQ a~client
+       AND b~addrnumber EQ a~addrnumber
+       AND b~persnumber EQ a~persnumber
+      INTO lv_email
+      WHERE b~bname EQ lv_uname.
+    IF lv_email IS NOT INITIAL.
+      CLEAR wa_mail_id.
+      wa_mail_id-action = 'R'.
+      wa_mail_id-email  = lv_email.
+      wa_mail_id-name   = lv_uname.
+      APPEND wa_mail_id TO it_mail_id.
+    ENDIF.
+  ENDLOOP.
+
+  IF it_mail_id IS INITIAL.                     " site user ka SU01 email nahi - ZICG_TA_LC_MAIL (final level) fallback
+    PERFORM fetch_flc_mail_id USING gv_final_lvl.
+  ENDIF.
+ENDFORM.
+
+" this FORM is changed - mail ke liye vendor, plant, LC data (latest version)
+FORM get_flc_mail_master_data.
+  SELECT SINGLE name1 FROM lfa1 INTO gv_name1
+    WHERE lifnr = zicg_ta_flcreq-lifnr.
+
+  SELECT SINGLE name1 FROM t001w INTO gv_plantname
+    WHERE werks = zicg_ta_flcreq-werks.
+
+  CLEAR: gv_lcdocno, gv_lc_date, gv_lc_amt, gv_usn_days.
+  SELECT SINGLE lcdocno lcdocdt amt_of_lc zzusnc_days FROM zicg_ta_mmlcappl
+    INTO (gv_lcdocno, gv_lc_date, gv_lc_amt, gv_usn_days)
+    WHERE lcintnum = zicg_ta_flcreq-lcintnum
+      AND versb    = ( SELECT MAX( versb ) FROM zicg_ta_mmlcappl
+                        WHERE lcintnum = zicg_ta_flcreq-lcintnum ).
+
+  gv_reqno_txt = condense( |{ zicg_ta_flcreq-reqno ALPHA = OUT }| ).      " this line is new added
+  gv_lcint_txt = condense( |{ zicg_ta_flcreq-lcintnum ALPHA = OUT }| ).   " this line is new added - sirf subject mein
+  WRITE zicg_ta_flcreq-dpdat TO gv_due_txt.                                " this line is new added
+ENDFORM.
+
+" this FORM is changed - pv_with_att = 'X' ho to request ki attachments mail ke saath jaati hain
+" 0 file = ZIFM plain | 1 file = ZIFM attachment params | 2+ files = CL_BCS (ZIFM sirf 1 leta hai)
+FORM send_flc_mail USING pv_with_att TYPE char1.
+
+  DATA: lo_send  TYPE REF TO cl_bcs,
+        lo_doc   TYPE REF TO cl_document_bcs,
+        lo_recp  TYPE REF TO if_recipient_bcs,
+        lx_bcs   TYPE REF TO cx_bcs,
+        lt_text  TYPE soli_tab,
+        lt_hex   TYPE solix_tab,
+        lt_hdr   TYPE soli_tab,
+        ls_hdr   TYPE soli,
+        lv_size  TYPE so_obj_len,
+        lv_ext   TYPE soodk-objtp,
+        lv_attnm TYPE so_obj_des,
+        lv_name  TYPE string,
+        lv_off   TYPE i,
+        lv_cnt   TYPE i,
+        lv_text  TYPE string.
+
+  CHECK it_mail_id IS NOT INITIAL.
+
+* attachments count karo
+  CLEAR lv_cnt.
+  IF pv_with_att = 'X'.
+    LOOP AT it_attch INTO wa_attch WHERE del IS INITIAL
+                                     AND file_content IS NOT INITIAL.
+      lv_cnt = lv_cnt + 1.
+    ENDLOOP.
+  ENDIF.
+
+* ---------- 0 attachment: ZIFM_COM_9001 plain (pehle jaisa) ----------
+  IF lv_cnt = 0.
+    CALL FUNCTION 'ZIFM_COM_9001'
+      EXPORTING
+        i_type         = 'HTM'
+        i_message_body = it_body
+        i_subject      = gv_mail_sub
+      TABLES
+        i_email_id     = it_mail_id
+      EXCEPTIONS
+        ex_sender      = 1
+        OTHERS         = 2.
+    IF sy-subrc = 0.
+      COMMIT WORK.
+    ENDIF.
+    RETURN.
+  ENDIF.
+
+* ---------- 1 attachment: ZIFM_COM_9001 ke apne attachment parameters ----------
+  IF lv_cnt = 1.
+    LOOP AT it_attch INTO wa_attch WHERE del IS INITIAL
+                                     AND file_content IS NOT INITIAL.
+      EXIT.
+    ENDLOOP.
+    lv_name = wa_attch-file_name.
+    CLEAR: lv_off, lv_ext, lv_attnm.
+    FIND ALL OCCURRENCES OF '.' IN lv_name MATCH OFFSET lv_off.     " last '.'
+    IF sy-subrc = 0.
+      lv_ext   = to_upper( substring( val = lv_name off = lv_off + 1 ) ).
+      lv_attnm = lv_name(lv_off).
+    ELSE.
+      lv_ext   = 'BIN'.
+      lv_attnm = lv_name.
+    ENDIF.
+    lt_hex  = cl_bcs_convert=>xstring_to_solix( iv_xstring = wa_attch-file_content ).
+    lv_size = xstrlen( wa_attch-file_content ).
+
+    CALL FUNCTION 'ZIFM_COM_9001'
+      EXPORTING
+        i_type            = 'HTM'
+        i_message_body    = it_body
+        i_subject         = gv_mail_sub
+        i_attachment_type = lv_ext
+        i_attachment_name = lv_attnm
+        i_att_content_hex = lt_hex
+        i_attachment_size = lv_size
+      TABLES
+        i_email_id        = it_mail_id
+      EXCEPTIONS
+        ex_sender         = 1
+        OTHERS            = 2.
+    IF sy-subrc = 0.
+      COMMIT WORK.
+    ENDIF.
+    RETURN.
+  ENDIF.
+
+* ---------- 2+ attachments: ZIFM sirf 1 file leta hai, isliye CL_BCS ----------
+  TRY.
+      lo_send = cl_bcs=>create_persistent( ).
+
+      lt_text = it_body.
+      lo_doc = cl_document_bcs=>create_document(
+                 i_type    = 'HTM'
+                 i_text    = lt_text
+                 i_subject = gv_mail_sub ).
+
+      LOOP AT it_attch INTO wa_attch WHERE del IS INITIAL
+                                       AND file_content IS NOT INITIAL.
+        lv_name = wa_attch-file_name.
+        CLEAR: lv_off, lv_ext, lv_attnm.
+        FIND ALL OCCURRENCES OF '.' IN lv_name MATCH OFFSET lv_off.   " last '.'
+        IF sy-subrc = 0.
+          lv_ext   = to_upper( substring( val = lv_name off = lv_off + 1 ) ).
+          lv_attnm = lv_name(lv_off).
+        ELSE.
+          lv_ext   = 'BIN'.
+          lv_attnm = lv_name.
+        ENDIF.
+
+        lt_hex  = cl_bcs_convert=>xstring_to_solix( iv_xstring = wa_attch-file_content ).
+        lv_size = xstrlen( wa_attch-file_content ).
+
+*       this block is changed - attachment ka naam extension ke SAATH (pehle ".PDF" gayab ho jaata tha).
+*       Subject 50 char ka hai: lamba naam ho to beech se chhota karo, extension bachao.
+        DATA: lv_full TYPE string,
+              lv_xpart TYPE string,
+              lv_keep TYPE i.
+        lv_full = wa_attch-file_name.
+        IF strlen( lv_full ) > 50.
+          IF lv_off > 0.
+            lv_xpart = substring( val = lv_full off = lv_off ).          " ".pdf"
+            lv_keep  = 50 - strlen( lv_xpart ).
+            IF lv_keep > 0.
+              lv_full = substring( val = lv_full len = lv_keep ) && lv_xpart.
+            ELSE.
+              lv_full = substring( val = lv_full len = 50 ).
+            ENDIF.
+          ELSE.
+            lv_full = substring( val = lv_full len = 50 ).
+          ENDIF.
+        ENDIF.
+        lv_attnm = lv_full.
+
+*       full file name (DOCX/XLSX jaise 4-letter extension bhi) header se jaata hai
+        REFRESH lt_hdr.
+        CONCATENATE '&SO_FILENAME=' lv_full INTO ls_hdr-line.
+        APPEND ls_hdr TO lt_hdr.
+
+        lo_doc->add_attachment(
+          i_attachment_type    = lv_ext
+          i_attachment_subject = lv_attnm
+          i_attachment_size    = lv_size
+          i_att_content_hex    = lt_hex
+          i_attachment_header  = lt_hdr ).
+      ENDLOOP.
+
+      lo_send->set_document( lo_doc ).
+
+      LOOP AT it_mail_id INTO wa_mail_id WHERE email IS NOT INITIAL.
+        lo_recp = cl_cam_address_bcs=>create_internet_address( wa_mail_id-email ).
+        DATA: lv_copy TYPE os_boolean.               " this line is new added
+        CLEAR lv_copy.
+        IF wa_mail_id-cc = 'X'.
+          lv_copy = abap_true.
+        ENDIF.
+        lo_send->add_recipient( i_recipient = lo_recp
+                                i_express   = abap_true
+                                i_copy      = lv_copy ).   " this line is changed - CC wale CC mein (posted mail: Finance)
+      ENDLOOP.
+
+      lo_send->set_send_immediately( abap_true ).
+      lo_send->send( i_with_error_screen = space ).
+      COMMIT WORK.
+
+    CATCH cx_bcs INTO lx_bcs.
+      lv_text = lx_bcs->get_text( ).
+      CONCATENATE 'Mail with attachment not sent:' lv_text INTO lv_text SEPARATED BY space.
+      MESSAGE lv_text TYPE 'S' DISPLAY LIKE 'W'.
+  ENDTRY.
+
+ENDFORM.
+
+
+
+
+
+
+" this FORM is new added - table-row helper, avoids BG's copy-paste-per-field style
+FORM add_flc_mail_row USING pv_label TYPE any pv_value TYPE any.   " this line changed - pv_label was TYPE string
+  DATA: lv_label TYPE string,
+        lv_value TYPE string.
+  lv_label = pv_label.                                 " this line is new added
+  lv_value = pv_value.
+  CONDENSE lv_value.
+
+  CONCATENATE '<TR><TH align="left" width=30%>' lv_label '</TH><TD align="Center" width=5%> : </TD>'
+    INTO wa_body-line.
+  APPEND wa_body TO it_body.
+  CONCATENATE '<TD align="left" width=65%>' lv_value '</TD></TR>' INTO wa_body-line.
+  APPEND wa_body TO it_body.
+ENDFORM.
+
+" this FORM is new added - opens the HTML shell + intro line, shared by all bodies
+FORM start_flc_mail_body USING pv_intro TYPE string.
+  FREE it_body.                                  " this line is new added - pichhli mail ka HTML nayi mail mein na jud jaaye
+  wa_body-line = '<HTML><BODY>'. APPEND wa_body TO it_body.
+  wa_body-line = '<p><font size="4">Dear Sir/ Madam,</font></p><br>'. APPEND wa_body TO it_body.
+  CONCATENATE '<p><font size="4">' pv_intro '</font></p>' INTO wa_body-line.
+  APPEND wa_body TO it_body.
+  wa_body-line = '<TABLE WIDTH=90% cellpadding=7>'. APPEND wa_body TO it_body.
+ENDFORM.
+
+" this FORM is new added - closes the table + adds standard footer, shared by all bodies
+FORM end_flc_mail_body.
+  wa_body-line = '</TABLE><BR>'. APPEND wa_body TO it_body.
+  wa_body-line = '<P><font size="4">Please open T-code ZFLCACPT for details / action.</font></P>'.   " this line is new added
+  APPEND wa_body TO it_body.
+  wa_body-line = '<P><font size="4">Note: This is a system generated email. Please do not reply.</font></P><BR>'.
+  APPEND wa_body TO it_body.
+  wa_body-line = '</BODY></HTML>'. APPEND wa_body TO it_body.
+ENDFORM.
+
+
+
+
+
+
+
+
+
+" this block is changed - saari FLC mails ek hi format mein (BoE ke common body jaisa, user ki
+" di hui 13 rows). Subject: "FLC Req 32 | LC 10000235 | Approval Required" (50 char limit).
+FORM flc_submit_body.
+  PERFORM flc_build_mail USING 'Approval Required'
+    'A new Foreign LC Acceptance request requires your approval.' space.
+ENDFORM.
+
+FORM flc_resubmit_body.
+  PERFORM flc_build_mail USING 'Resubmitted'
+    'A rejected Foreign LC Acceptance request has been corrected and resubmitted for your approval.' space.
+ENDFORM.
+
+FORM flc_approved_body.                              " Checker approve -> Finance
+  DATA: lv_by TYPE string, lv_lvl TYPE string, lv_intro TYPE string.
+  PERFORM flc_user_name USING sy-uname CHANGING lv_by.
+  PERFORM flc_level_name USING gv_level CHANGING lv_lvl.
+  lv_intro = |The following Foreign LC Acceptance request has been approved by { lv_by } ({ lv_lvl }) and is pending your approval.|.
+  PERFORM flc_build_mail USING 'Pending Finance Approval' lv_intro space.
+ENDFORM.
+
+FORM flc_fin_approved_body.                          " Finance approve -> Site
+  DATA: lv_by TYPE string, lv_lvl TYPE string, lv_intro TYPE string.
+  PERFORM flc_user_name USING sy-uname CHANGING lv_by.
+  PERFORM flc_level_name USING gv_level CHANGING lv_lvl.
+  lv_intro = |The following Foreign LC Acceptance request has been approved by { lv_by } ({ lv_lvl }) and is pending your posting action.|.
+  PERFORM flc_build_mail USING 'Approved - Pending Posting' lv_intro space.
+ENDFORM.
+
+FORM flc_reject_body.                                " Reject (kisi bhi level) -> Maker
+  DATA: lv_by TYPE string, lv_lvl TYPE string, lv_intro TYPE string.
+  PERFORM flc_user_name USING sy-uname CHANGING lv_by.
+  PERFORM flc_level_name USING gv_level CHANGING lv_lvl.
+  lv_intro = |<b><font color="red">This Foreign LC Acceptance request has been REJECTED by { lv_by } ({ lv_lvl }).</font></b>|.
+  PERFORM flc_build_mail USING 'Rejected' lv_intro 'R'.
+ENDFORM.
+
+FORM flc_posted_body.                                " Site post -> Maker (Finance CC)
+  DATA: lv_by TYPE string, lv_lvl TYPE string, lv_intro TYPE string.
+  PERFORM flc_user_name USING sy-uname CHANGING lv_by.
+  PERFORM flc_level_name USING gv_level CHANGING lv_lvl.
+  lv_intro = |The following Foreign LC Acceptance request has been approved and posted by { lv_by } ({ lv_lvl }).|.
+  PERFORM flc_build_mail USING 'Posted' lv_intro 'P'.
+ENDFORM.
+
+" pv_kind: 'R' = reject reason row, 'P' = posted documents rows, space = kuch extra nahi
+FORM flc_build_mail USING pv_tail  TYPE clike
+                          pv_intro TYPE clike
+                          pv_kind  TYPE char1.
+  DATA: lv_intro TYPE string,
+        lv_val   TYPE string,
+        lv_amt   TYPE char25,
+        lv_date  TYPE char10,
+        lv_rate  TYPE string,
+        lv_words TYPE string,
+        lv_by    TYPE string.
+
+  PERFORM get_flc_mail_master_data.
+  gv_mail_sub = |FLC Req { gv_reqno_txt } \| LC { gv_lcint_txt } \| { pv_tail }|.
+
+  lv_intro = pv_intro.
+  PERFORM start_flc_mail_body USING lv_intro.
+
+  PERFORM add_flc_mail_row USING 'Request No.' gv_reqno_txt.
+
+  lv_val = |{ zicg_ta_flcreq-lcintnum } / { gv_lcdocno }|.
+  IF gv_lc_date IS NOT INITIAL.
+    WRITE gv_lc_date TO lv_date.
+    lv_val = |{ lv_val } ({ lv_date })|.
+  ENDIF.
+  PERFORM add_flc_mail_row USING 'Internal / External LC' lv_val.
+
+  WRITE gv_lc_amt TO lv_amt CURRENCY zicg_ta_flcreq-waers.
+  CONDENSE lv_amt.
+  lv_val = |{ zicg_ta_flcreq-waers } { lv_amt }|.
+  PERFORM add_flc_mail_row USING 'LC Amount' lv_val.
+
+  lv_val = |{ zicg_ta_flcreq-ebeln } / { zicg_ta_flcreq-ebelp ALPHA = OUT }|.
+  PERFORM add_flc_mail_row USING 'PO / Item' lv_val.
+
+  lv_val = |{ zicg_ta_flcreq-lifnr ALPHA = OUT } - { gv_name1 }|.
+  PERFORM add_flc_mail_row USING 'Vendor' lv_val.
+
+  lv_val = |{ gv_plantname } ({ zicg_ta_flcreq-werks })|.
+  PERFORM add_flc_mail_row USING 'Plant' lv_val.
+
+  PERFORM add_flc_mail_row USING 'Bank Bill Ref No.' zicg_ta_flcreq-bank_ref.
+
+  lv_val = |{ gv_due_txt } (Usance { gv_usn_days } days)|.
+  PERFORM add_flc_mail_row USING 'Due Date' lv_val.
+
+  WRITE zicg_ta_flcreq-dpamt_fc TO lv_amt CURRENCY zicg_ta_flcreq-waers.
+  CONDENSE lv_amt.
+  lv_val = |<b>{ zicg_ta_flcreq-waers } { lv_amt }</b>|.
+  PERFORM add_flc_mail_row USING 'Acceptance Amount' lv_val.
+
+  PERFORM flc_rate_text USING zicg_ta_flcreq-wkurs CHANGING lv_rate.
+  PERFORM add_flc_mail_row USING 'Exchange Rate' lv_rate.
+
+  WRITE zicg_ta_flcreq-dpamt_lc TO lv_amt CURRENCY 'INR'.
+  CONDENSE lv_amt.
+  lv_val = |Rs { lv_amt }|.
+  PERFORM add_flc_mail_row USING 'INR Equivalent' lv_val.
+
+  PERFORM flc_amount_words USING zicg_ta_flcreq-dpamt_fc zicg_ta_flcreq-waers CHANGING lv_words.
+  PERFORM add_flc_mail_row USING 'Amount in words' lv_words.
+
+  PERFORM flc_user_name USING zicg_ta_flcreq-ernam CHANGING lv_by.
+  WRITE zicg_ta_flcreq-erdat TO lv_date.
+  lv_val = |{ lv_by } / { lv_date }|.
+  PERFORM add_flc_mail_row USING 'Submitted By / On' lv_val.
+
+  CASE pv_kind.
+    WHEN 'R'.
+      lv_val = |<font color="red">{ zicg_ta_flcreq-rej_reason }</font>|.
+      PERFORM add_flc_mail_row USING 'Reject Reason' lv_val.
+    WHEN 'P'.
+      PERFORM add_flc_mail_row USING 'Liability Doc (KR)' gv_belnr_l.
+      PERFORM add_flc_mail_row USING 'Acceptance Debit Doc (KZ)' gv_belnr_a.
+  ENDCASE.
+
+  PERFORM end_flc_mail_body.
+ENDFORM.
+
+" this FORM is new added - SU01 ka poora naam (na mile to user ID)
+FORM flc_user_name USING    pv_uname TYPE clike
+                   CHANGING cv_name  TYPE string.
+  DATA: lv_first TYPE ad_namefir,
+        lv_last  TYPE ad_namelas,
+        lv_uname TYPE sy-uname.
+  CLEAR cv_name.
+  lv_uname = pv_uname.
+  SELECT SINGLE name_first name_last FROM v_usr_name
+    INTO (lv_first, lv_last)
+    WHERE bname = lv_uname.
+  cv_name = |{ lv_first } { lv_last }|.
+  CONDENSE cv_name.
+  IF cv_name IS INITIAL.
+    cv_name = pv_uname.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - level ka naam ZBOE_REL_LVL se (Checker / Finance / Site)
+FORM flc_level_name USING    pv_level TYPE clike
+                    CHANGING cv_name  TYPE string.
+  DATA: ls_lvl TYPE zboe_rel_lvl.
+  READ TABLE gt_lvl INTO ls_lvl WITH KEY rel_seq = pv_level.
+  IF sy-subrc = 0 AND ls_lvl-rel_name IS NOT INITIAL.
+    cv_name = ls_lvl-rel_name.
+  ELSE.
+    cv_name = pv_level.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - rate bina faltu zeros: 87.35000 -> 87.35 (string mein, char field mein regex nahi chalta tha)
+FORM flc_rate_text USING    pv_rate TYPE p
+                   CHANGING cv_text TYPE string.
+  DATA: lv_c TYPE char20.
+  WRITE pv_rate TO lv_c LEFT-JUSTIFIED.
+  cv_text = lv_c.
+  CONDENSE cv_text NO-GAPS.
+  IF cv_text CA '.,'.
+    REPLACE REGEX '0+$' IN cv_text WITH ''.
+    REPLACE REGEX '[.,]$' IN cv_text WITH ''.
+  ENDIF.
+  " this block is new added - kam se kam 2 decimal: 87.5 -> 87.50 (screen jaisa padhne mein)
+  DATA: lv_sep TYPE i.
+  FIND REGEX '[.,]' IN cv_text MATCH OFFSET lv_sep.
+  IF sy-subrc = 0 AND strlen( cv_text ) - lv_sep - 1 = 1.
+    cv_text = cv_text && '0'.
+  ENDIF.
+ENDFORM.
+
+
+" this FORM is new added - screen 200/300 ke liye amount in words (FC aur INR)
+FORM flc_set_amount_words.
+  DATA: lv_words TYPE string.
+
+  CLEAR: gv_words_fc, gv_words_lc.
+  IF zicg_ta_flcreq-dpamt_fc IS NOT INITIAL.
+    PERFORM flc_amount_words USING zicg_ta_flcreq-dpamt_fc zicg_ta_flcreq-waers
+                             CHANGING lv_words.
+    gv_words_fc = lv_words.
+  ENDIF.
+  IF zicg_ta_flcreq-dpamt_lc IS NOT INITIAL.
+    PERFORM flc_amount_words USING zicg_ta_flcreq-dpamt_lc 'INR'
+                             CHANGING lv_words.
+    gv_words_lc = lv_words.
+  ENDIF.
+ENDFORM.
+
+" this FORM is new added - Indian format (Crore / Lakh / Thousand), BoE ke ZBM_AMOUNT_WORDS jaisa
+" INR: "Rupees ... and ... Paise Only", baaki currency: "USD ... and ... Cents Only"
+FORM flc_amount_words USING    iv_amt   TYPE p
+                               iv_waers TYPE clike
+                      CHANGING cv_words TYPE string.
+  DATA: lv_rup  TYPE p LENGTH 15 DECIMALS 0,
+        lv_rest TYPE p LENGTH 15 DECIMALS 0,
+        lv_cr   TYPE i,
+        lv_lk   TYPE i,
+        lv_th   TYPE i,
+        lv_hu   TYPE i,
+        lv_ps   TYPE i,
+        lv_tmp  TYPE i,
+        lv_w    TYPE string.
+
+  CLEAR cv_words.
+  lv_rup  = trunc( iv_amt ).
+  lv_ps   = ( iv_amt - lv_rup ) * 100.
+
+  lv_cr   = lv_rup DIV 10000000.
+  lv_rest = lv_rup MOD 10000000.
+  lv_lk   = lv_rest DIV 100000.
+  lv_rest = lv_rest MOD 100000.
+  lv_th   = lv_rest DIV 1000.
+  lv_hu   = lv_rest MOD 1000.
+
+  IF lv_cr GT 0.
+    IF lv_cr GE 1000.
+      lv_tmp = lv_cr DIV 1000.
+      PERFORM flc_words_999 USING lv_tmp CHANGING lv_w.
+      cv_words = |{ lv_w } Thousand|.
+      lv_tmp = lv_cr MOD 1000.
+      PERFORM flc_words_999 USING lv_tmp CHANGING lv_w.
+      cv_words = |{ cv_words } { lv_w }|.
+    ELSE.
+      PERFORM flc_words_999 USING lv_cr CHANGING cv_words.
+    ENDIF.
+    cv_words = |{ cv_words } Crore|.
+  ENDIF.
+  IF lv_lk GT 0.
+    PERFORM flc_words_999 USING lv_lk CHANGING lv_w.
+    cv_words = |{ cv_words } { lv_w } Lakh|.
+  ENDIF.
+  IF lv_th GT 0.
+    PERFORM flc_words_999 USING lv_th CHANGING lv_w.
+    cv_words = |{ cv_words } { lv_w } Thousand|.
+  ENDIF.
+  IF lv_hu GT 0.
+    PERFORM flc_words_999 USING lv_hu CHANGING lv_w.
+    cv_words = |{ cv_words } { lv_w }|.
+  ENDIF.
+  IF cv_words IS INITIAL.
+    cv_words = 'Zero'.
+  ENDIF.
+  IF lv_ps GT 0.
+    PERFORM flc_words_999 USING lv_ps CHANGING lv_w.
+    IF iv_waers = 'INR'.
+      cv_words = |{ cv_words } and { lv_w } Paise|.
+    ELSE.
+      CASE iv_waers.                                  " this block is changed - GBP Pence
+        WHEN 'GBP'.
+          cv_words = |{ cv_words } and { lv_w } Pence|.
+        WHEN OTHERS.
+          cv_words = |{ cv_words } and { lv_w } Cents|.
+      ENDCASE.
+    ENDIF.
+  ENDIF.
+  IF iv_waers = 'INR'.
+    cv_words = |Rupees { cv_words } Only|.
+  ELSE.
+    cv_words = |{ iv_waers } { cv_words } Only|.
+  ENDIF.
+  CONDENSE cv_words.
+ENDFORM.
+
+" this FORM is new added - 1..999 to words (BoE ke ZBM_WORDS_999 jaisa)
+FORM flc_words_999 USING    iv_n TYPE i
+                   CHANGING cv_w TYPE string.
+  DATA: lt_one TYPE TABLE OF string,
+        lt_ten TYPE TABLE OF string,
+        lv_h   TYPE i,
+        lv_r   TYPE i,
+        lv_idx TYPE i.
+
+  CLEAR cv_w.
+  CHECK iv_n GT 0.
+
+  SPLIT `Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen`
+    AT space INTO TABLE lt_one.
+  SPLIT `X X Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety`
+    AT space INTO TABLE lt_ten.
+
+  lv_h = iv_n DIV 100.
+  lv_r = iv_n MOD 100.
+
+  IF lv_h GT 0.
+    lv_idx = lv_h + 1.
+    cv_w = |{ lt_one[ lv_idx ] } Hundred|.
+  ENDIF.
+
+  IF lv_r GT 0.
+    IF lv_r LT 20.
+      lv_idx = lv_r + 1.
+      cv_w = |{ cv_w } { lt_one[ lv_idx ] }|.
+    ELSE.
+      lv_idx = ( lv_r DIV 10 ) + 1.
+      cv_w = |{ cv_w } { lt_ten[ lv_idx ] }|.
+      IF lv_r MOD 10 GT 0.
+        lv_idx = ( lv_r MOD 10 ) + 1.
+        cv_w = |{ cv_w } { lt_one[ lv_idx ] }|.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+  CONDENSE cv_w.
+ENDFORM.

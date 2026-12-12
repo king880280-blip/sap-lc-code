@@ -1,0 +1,120 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PBO_104
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+*&      Module  init_104  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE INIT_104 OUTPUT.
+* this block is new added - House Bank badalte hi bank naam / branch isi
+* round mein current HBKID se (F4 se bank aane par purane bank ka dikhta tha)
+  CLEAR: t012, bnka.
+  IF zicg_ta_mmlcappl-hbkid IS NOT INITIAL.
+    SELECT SINGLE * FROM t012
+      WHERE bukrs = zicg_ta_mmlcappl-bukrs
+        AND hbkid = zicg_ta_mmlcappl-hbkid.
+    IF sy-subrc = 0.
+      SELECT SINGLE * FROM bnka
+        WHERE banks = t012-banks
+          AND bankl = t012-bankl.
+    ENDIF.
+  ENDIF.
+  PERFORM get_lc_remaining_balance.
+  IF MCODE = 'DISP'.
+    LOOP AT SCREEN.
+      SCREEN-INPUT = 0.
+      MODIFY SCREEN.
+    ENDLOOP.
+  ENDIF.
+
+  MTOTCHARG = ZICG_TA_MMLCAPPL-BNKCHRG + ZICG_TA_MMLCAPPL-OTHCHRG.
+
+  loop at screen.
+    check screen-group1 eq 'EXC'.
+    if ZICG_TA_MMLCAPPL-LCDOCNO is initial.
+      screen-input = 1.
+    else.
+      screen-input = 0.
+    endif.
+    MODIFY SCREEN.
+  endloop.
+
+*-----------------------------------------------------------------*
+* NEW: Level 01/02 = poora Finance section GREYED OUT (read-only).
+*      Sirf level 99 (Finance) ke liye editable.
+*-----------------------------------------------------------------*
+  "NEW:
+IF gv_cur_lvl NE c_fin_lvl OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).   "this line is changed
+  LOOP AT SCREEN.
+    CASE screen-name.
+
+      WHEN 'ZICG_TA_MMLCAPPL-LCDOCNO' OR 'ZICG_TA_MMLCAPPL-LCDOCDT'
+        OR 'ZICG_TA_MMLCAPPL-LCBNKAMT' OR 'ZICG_TA_MMLCAPPL-LCAPPAMT'
+        OR 'ZICG_TA_MMLCAPPL-CRNOTEAMT' OR 'ZICG_TA_MMLCAPPL-DBNOTEAMT'
+        OR 'ZICG_TA_MMLCAPPL-LCREALAMT' OR 'ZICG_TA_MMLCAPPL-MAXAMTBOE'
+        OR 'ZICG_TA_MMLCAPPL-WKURS'    OR 'ZICG_TA_MMLCAPPL-UTILAMNT'
+        OR 'ZICG_TA_MMLCAPPL-BNKCHRG'  OR 'ZICG_TA_MMLCAPPL-OTHCHRG'
+        OR 'ZICG_TA_MMLCAPPL-FDNUM'    OR 'ZICG_TA_MMLCAPPL-FDWEF'
+        OR 'ZICG_TA_MMLCAPPL-FDDATE'   OR 'ZICG_TA_MMLCAPPL-FDDUE'
+        OR 'ZICG_TA_MMLCAPPL-FDAMNT'   OR 'ZICG_TA_MMLCAPPL-FDINTRATE'
+        OR 'ZICG_TA_MMLCAPPL-FDMATAMNT'
+        OR 'ZICG_TA_MMLCAPPL-MARGINPERC' OR 'ZICG_TA_MMLCAPPL-MARGINAMNT'
+        OR 'ZICG_TA_MMLCAPPL-CARD_RATE'  OR 'ZICG_TA_MMLCAPPL-LC_EX_RATE'
+        OR 'ZICG_TA_MMLCAPPL-MU_EX_RATE'
+        OR 'ZICG_TA_MMLCAPPL-HBKID'                       " Opening Bank
+        OR 'ZICG_TA_MMLCAPPL-ACCTYP'                      " CC Account No. - this line is new added, House Bank jaisa sirf Finance (99)
+        OR 'ZICG_TA_MMLCAPPL-HKTID'                        " Bank A/c (agar screen pe ho)
+        OR 'ZICG_TA_MMLCAPPL-LCINTNUM'.                    " Internal LC Number (LC Charges section)
+
+        SCREEN-INPUT       = 0.
+        SCREEN-INTENSIFIED = 1.
+        MODIFY SCREEN.
+    ENDCASE.
+  ENDLOOP.
+ENDIF.
+
+* this block is new added - Domestic (INR) LC: exchange block (Group2 FXR:
+* WKURS, CARD_RATE, LC_EX_RATE, MU_EX_RATE + labels) hide - sirf Foreign
+* LC mein dikhega. Module ke END mein, kyunki upar ke LOOPs (EXC group)
+* WKURS ko dobara input-ready karte hain. SCREEN-ACTIVE = 0 se label +
+* field dono gayab, '####' wali problem nahi.
+  IF zicg_ta_mmlcappl-waers = 'INR' OR zicg_ta_lcap_trn-waers = 'INR'
+  OR zicg_ta_mmlcappl-lc_category = 'DOM'.      "this line is new added - nayi Domestic LC mein PO se pehle currency khaali hoti hai
+    IF zicg_ta_mmlcappl-wkurs IS INITIAL.
+      zicg_ta_mmlcappl-wkurs = 1.     "INR me rate hamesha 1 - Utilized amount 0 na ho
+    ENDIF.
+    LOOP AT SCREEN.
+      IF screen-group2 = 'FXR'.
+        screen-active = 0.            "label + field dono poore gayab
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+*-----------------------------------------------------------------*
+* this block is new added - Send to Bank ke baad (status 03 - Applied)
+* House Bank aur CC Account No. lock - bank letter ja chuka hai
+*-----------------------------------------------------------------*
+  IF zicg_ta_mmlcappl-lc_status EQ c_applied.
+    LOOP AT SCREEN.
+      IF screen-name = 'ZICG_TA_MMLCAPPL-HBKID'
+      OR screen-name = 'ZICG_TA_MMLCAPPL-ACCTYP'
+      OR screen-name = 'ZICG_TA_MMLCAPPL-UTILAMNT'.          "this line is new added - limit calculation na badle
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+ENDMODULE.                 " init_104  OUTPUT
+
+*&---------------------------------------------------------------------*
+*& Module STATUS_0104 OUTPUT
+*&---------------------------------------------------------------------*
+*&
+*&---------------------------------------------------------------------*
+MODULE status_0104 OUTPUT.
+ SET PF-STATUS 'ZFIN0104'.
+ SET TITLEBAR 'FINTXT'.
+ENDMODULE.

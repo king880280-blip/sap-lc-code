@@ -1,0 +1,88 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PBO_101
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*&      Module  read_itab  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE read_itab OUTPUT.
+  READ TABLE itab INDEX tc-current_line.
+ENDMODULE.                 " read_itab  OUTPUT
+
+*&---------------------------------------------------------------------*
+*&      Module  calc_lcrealval  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE calc_lcrealval OUTPUT.
+*  * this block is commented - LCREALAMT ab sirf CALC_LC_AMOUNT (F01) set
+* karta hai. Ye PBO har round par LCREALAMT = LCBNKAMT kar deta tha aur
+* Amount of LC wali value overwrite ho jaati thi.
+*  CLEAR : mtolamt.
+*  mtolamt = ( ( ZICG_TA_MMLCAPPL-lcbnkamt * ZICG_TA_LCAP_TRN-tolerance ) / 100 ).
+*  IF ZICG_TA_LCAP_TRN-waers = 'INR'.
+*    IF ZICG_TA_LCAP_TRN-lctype = 'U' AND ZICG_TA_MMLCAPPL-dnote EQ space.
+*     ZICG_TA_MMLCAPPL-lcrealamt = ZICG_TA_MMLCAPPL-lcbnkamt + mtolamt +
+*( ZICG_TA_LCAP_TRN-intdays * ZICG_TA_LCAP_TRN-intper *
+*( ZICG_TA_MMLCAPPL-lcbnkamt + mtolamt ) ) / 36500.
+*    ELSEIF ZICG_TA_LCAP_TRN-lctype = 'U' AND ZICG_TA_MMLCAPPL-dnote = 'X'.
+*      ZICG_TA_MMLCAPPL-lcrealamt = ZICG_TA_MMLCAPPL-lcbnkamt + mtolamt.
+*    ELSEIF ZICG_TA_LCAP_TRN-lctype = 'S'.
+*      ZICG_TA_MMLCAPPL-lcrealamt = ZICG_TA_MMLCAPPL-lcbnkamt + mtolamt.
+*    ENDIF.
+*  ELSEIF ZICG_TA_LCAP_TRN-waers <> 'INR'.
+*    IF ZICG_TA_LCAP_TRN-lctype = 'U'.
+*      ZICG_TA_MMLCAPPL-lcrealamt = ZICG_TA_MMLCAPPL-lcbnkamt + mtolamt.
+*    ELSEIF ZICG_TA_LCAP_TRN-lctype = 'S'.
+*      ZICG_TA_MMLCAPPL-lcrealamt = ZICG_TA_MMLCAPPL-lcbnkamt + mtolamt.
+*    ENDIF.
+*  ENDIF.
+
+ENDMODULE.                 " calc_lcrealval  OUTPUT
+*&---------------------------------------------------------------------*
+*&      Module  init_101  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+"NEW:
+"NEW:
+MODULE init_101 OUTPUT.
+  DATA: ls_tc_col TYPE cxtab_column.
+
+  IF mcode = 'DISP' OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).
+    LOOP AT tc-cols INTO ls_tc_col.
+      ls_tc_col-screen-input = 0.
+      MODIFY tc-cols FROM ls_tc_col.
+    ENDLOOP.
+  ENDIF.
+
+  "this block is new added - PO Balance always read-only, independent of mode; must use tc-cols since LOOP AT SCREEN does not affect table control columns
+  READ TABLE tc-cols INTO ls_tc_col WITH KEY screen-name = 'ITAB-PO_BALANCE'.
+  IF sy-subrc = 0.
+    ls_tc_col-screen-input = 0.
+    MODIFY tc-cols FROM ls_tc_col INDEX sy-tabix.
+  ENDIF.
+
+  LOOP AT itab.
+    MOVE-CORRESPONDING itab TO t_zeile.
+    APPEND t_zeile.
+    CLEAR  t_zeile.
+  ENDLOOP.
+  PERFORM set_listbox_no_blank.                    "this line is new added - #2 dropdown mein blank line nahi
+ENDMODULE.               " init_101  OUTPUT             " init_101  OUTPUT
+
+*{   INSERT         GDVK900504                                        1
+*&---------------------------------------------------------------------*
+*&      Module  SET_TC_ATTRIBUTES  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE SET_TC_ATTRIBUTES OUTPUT.
+  DESCRIBE TABLE ITAB LINES TC-LINES.
+
+  TC-LINES = TC-LINES + 10.
+ENDMODULE.                 " SET_TC_ATTRIBUTES  OUTPUT
+
+*}   INSERT

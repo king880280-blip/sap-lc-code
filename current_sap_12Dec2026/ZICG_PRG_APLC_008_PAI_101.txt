@@ -1,0 +1,487 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PAI_101
+*&---------------------------------------------------------------------*
+
+
+*&---------------------------------------------------------------------*
+*&      Module  get_lcamt  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE get_lcamt INPUT.
+  CLEAR : mlcamt.
+
+  DATA: lv_chk_total TYPE ekpo-netwr,
+        lv_chk_used  TYPE zicg_ta_lcap_trn-lcamt,
+        lv_chk_avail TYPE zicg_ta_lcap_trn-lcamt,
+        lv_save_row  LIKE itab.
+
+* this block is new added - LC Amount must be a positive value; zero/blank
+* against a PO line makes no business sense, so block it with a message
+* instead of silently resetting/losing the row
+  IF itab-lcamt IS INITIAL OR itab-lcamt <= 0.
+    MESSAGE e499(sy) WITH 'Please enter LC Amount greater than zero for PO' itab-ebeln.
+    EXIT.
+  ENDIF.
+
+  lv_save_row = itab.                                 "this line is new added - snapshot before any reset, so the rest of the row is never lost
+
+  PERFORM get_po_available_balance USING itab-ebeln
+                                          zicg_ta_mmlcappl-lcintnum
+                                 CHANGING lv_chk_total
+                                          lv_chk_used
+                                          lv_chk_avail.
+
+* this line is removed - the extra "add back own usage" SELECT is unnecessary:
+* GET_PO_AVAILABLE_BALANCE already excludes only THIS LC's own lines when
+* summing usage, so LV_CHK_AVAIL is already "PO total minus every OTHER LC's
+* usage" - correct as-is. That extra SELECT was the likely dump source.
+
+  IF itab-lcamt > lv_chk_avail.
+    lv_save_row-lcamt      = lv_chk_avail.
+    lv_save_row-po_balance = 0.
+    MODIFY itab FROM lv_save_row INDEX tc-current_line.
+    itab = lv_save_row.
+
+    MESSAGE e499(sy) WITH 'LC Amount reset. Max available balance was:' lv_chk_avail.
+    EXIT.
+  ENDIF.
+
+  itab-po_balance = lv_chk_avail - itab-lcamt.
+  MODIFY itab INDEX tc-current_line.
+
+  READ TABLE t_lcamt WITH KEY zeile = tc-current_line.
+  IF sy-subrc = 0.
+    t_lcamt-lcamt = itab-lcamt.
+    MODIFY t_lcamt INDEX tc-current_line.
+    LOOP AT t_lcamt.
+      AT LAST.
+        SUM.
+        mlcamt = t_lcamt-lcamt.
+      ENDAT.
+    ENDLOOP.
+    MODIFY itab INDEX tc-current_line.
+*   this line is removed - CLEAR itab wiped the header before SAVE_ITAB_LINE
+*   ran again on the same line, erasing the whole row
+  ELSE.
+    LOOP AT t_lcamt.
+      AT LAST.
+        SUM.
+        mlcamt = t_lcamt-lcamt.
+      ENDAT.
+    ENDLOOP.
+    t_lcamt-zeile = tc-current_line.
+    t_lcamt-lcamt = itab-lcamt.
+    APPEND t_lcamt.
+    CLEAR  t_lcamt.
+    MODIFY itab INDEX tc-current_line.
+  ENDIF.
+ENDMODULE.
+*&---------------------------------------------------------------------*
+*&      Module  get_podet  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE get_podet INPUT.
+*   Insert by Srikanth
+  DATA : tebeln LIKE thead-tdname,
+         itext  LIKE tline OCCURS 1 WITH HEADER LINE.
+  DATA wa_trn LIKE zicg_ta_lcap_trn.
+  DATA wa_appl LIKE zicg_ta_mmlcappl.
+  DATA flag_exit.
+*   End Insert
+
+* Check PO
+  CHECK NOT itab-ebeln IS INITIAL.
+
+* this block is new added - akela PO doosre vendor ke PO se badla gaya
+* (koi aur PO line nahi bachi) to purane vendor ka header data reset,
+* warna "Vendor code does not match" aata tha aur user phans jaata tha.
+* Sirf Normal LC (ZLCT01) - Amendment mein vendor nahi badalna chahiye.
+  DATA: lv_oth_po    TYPE i,
+        lv_new_lifnr TYPE ekko-lifnr.
+  CLEAR: lv_oth_po, lv_new_lifnr.
+  IF gv_lc_alloc_type = c_normal
+     AND zicg_ta_mmlcappl-lifnr IS NOT INITIAL.
+    SELECT SINGLE lifnr FROM ekko INTO lv_new_lifnr
+      WHERE ebeln = itab-ebeln.
+    IF sy-subrc = 0 AND lv_new_lifnr <> zicg_ta_mmlcappl-lifnr.
+      LOOP AT itab TRANSPORTING NO FIELDS WHERE ebeln IS NOT INITIAL.
+        IF sy-tabix <> tc-current_line.           "is line ke alawa koi PO hai?
+          lv_oth_po = lv_oth_po + 1.
+        ENDIF.
+      ENDLOOP.
+      IF lv_oth_po = 0.
+        PERFORM reset_po_header_data.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+* end of new block
+
+* this block is new added - Foreign LC (FRGN) allows only 1 PO per
+* request (Business Requirement CS-SMS-LC-FOR-01, Section 1).
+* Domestic LC has no such restriction, so this check is scoped to
+* lc_category = 'FRGN' only.
+  DATA: lv_po_cnt_frgn TYPE i.
+  IF zicg_ta_mmlcappl-lc_category = 'FRGN'.
+    DESCRIBE TABLE itab LINES lv_po_cnt_frgn.
+        READ TABLE itab INDEX tc-current_line TRANSPORTING NO FIELDS.     "this line is new added
+    IF lv_po_cnt_frgn >= 1 AND sy-subrc <> 0.                         "this line is changed - sirf NAYI row par block, existing row change allowed
+      MESSAGE 'Foreign LC allows only 1 PO per request' TYPE 'E'.
+      EXIT.
+    ENDIF.
+  ENDIF.
+
+  SELECT SINGLE * FROM ekko
+    WHERE ebeln EQ itab-ebeln
+    AND   bstyp EQ 'F'.
+  IF sy-subrc <> 0.
+    MESSAGE e499(sy) WITH 'Invalid PO Number' itab-ebeln.
+  ENDIF.
+
+* this block is new added - PO ke saare items deleted hain to saaf message,
+* warna balance 0 aakar "FULLY utilized" galat message aata tha
+  DATA: lv_active_items TYPE i.
+  CLEAR lv_active_items.
+  SELECT COUNT( * ) FROM ekpo INTO lv_active_items
+    WHERE ebeln = itab-ebeln
+      AND loekz = space.
+  IF lv_active_items = 0.
+    MESSAGE e499(sy) WITH 'All items of PO' itab-ebeln 'are deleted'.
+  ENDIF.
+
+  SELECT SINGLE * FROM ekpo WHERE ebeln = itab-ebeln
+                              AND loekz = space.          "this line is changed - deleted item ka contract na uthe
+  IF ekpo-konnr IS NOT INITIAL.
+    SELECT SINGLE kdate FROM ekko INTO zicg_ta_lcap_trn-lastship
+                            WHERE ebeln = ekpo-konnr.
+    zicg_ta_lcap_trn-lastnego = zicg_ta_lcap_trn-lastship
+                                + 21.
+  ENDIF.
+** Check PO available balance across ALL other LCs (partial-LC allocation allowed)
+  DATA: lv_po_total_val TYPE ekpo-netwr,
+        lv_used_amt     TYPE zicg_ta_lcap_trn-lcamt,
+        lv_avail_bal    TYPE zicg_ta_lcap_trn-lcamt.
+
+  PERFORM get_po_available_balance USING itab-ebeln
+                                          zicg_ta_mmlcappl-lcintnum
+                                 CHANGING lv_po_total_val
+                                          lv_used_amt
+                                          lv_avail_bal.
+
+  IF lv_avail_bal LE 0.
+    MESSAGE e499(sy) WITH 'PO' itab-ebeln 'balance is FULLY utilized, cannot attach again'.
+    EXIT.
+  ENDIF.
+
+  CLEAR : mwert.
+  itab-zeile = tc-current_line.
+*  modify ITAB index TC-CURRENT_LINE transporting ZEILE EBELN.
+
+* Set PO Fields to ITAB
+  SELECT SINGLE * FROM ekko
+    WHERE  ebeln = itab-ebeln.
+  IF sy-subrc = 0.
+
+*   Check & Set Vendor Code & Name
+    IF zicg_ta_mmlcappl-lifnr IS INITIAL.
+      zicg_ta_mmlcappl-lifnr = ekko-lifnr.
+      SELECT SINGLE * FROM lfa1
+        WHERE lifnr EQ ekko-lifnr.
+    ELSEIF zicg_ta_mmlcappl-lifnr <> ekko-lifnr.
+       MESSAGE e499(sy) WITH 'Vendor code' ekko-lifnr 'does not match'   "this line is changed - I se row silently gayab hoti thi
+                            zicg_ta_mmlcappl-lifnr.
+    ENDIF.
+
+*   Set & Check Company Code
+    IF zicg_ta_mmlcappl-bukrs IS INITIAL.
+      zicg_ta_mmlcappl-bukrs = ekko-bukrs.
+    ELSEIF zicg_ta_mmlcappl-bukrs <> ekko-bukrs.
+      MESSAGE e499(sy) WITH 'Company Code' ekko-bukrs 'does not match'
+                            zicg_ta_mmlcappl-bukrs.
+    ENDIF.
+
+*   Set & Check Opening Bank
+**    IF EKKO-ZZHBKID IS INITIAL.
+**      MESSAGE E499(SY) WITH 'House bank is not maintained in PO'
+**                            EKKO-EBELN.
+**      EXIT.
+**    ENDIF.
+
+    IF zicg_ta_mmlcappl-hbkid IS INITIAL.
+*      ZICG_TA_MMLCAPPL-HBKID = EKKO-ZZHBKID.
+      SELECT SINGLE * FROM t012
+        WHERE bukrs EQ zicg_ta_mmlcappl-bukrs
+        AND   hbkid EQ zicg_ta_mmlcappl-hbkid.
+      IF sy-subrc EQ 0.
+        SELECT SINGLE * FROM bnka
+          WHERE banks EQ t012-banks
+          AND   bankl EQ t012-bankl.
+      ENDIF.
+*    ELSEIF ZICG_TA_MMLCAPPL-HBKID <> EKKO-ZZHBKID.
+*      MESSAGE E499(SY) WITH 'Opening Bank' EKKO-ZZHBKID 'does not match'
+*                            ZICG_TA_MMLCAPPL-HBKID.
+    ENDIF.
+
+*   Set Exchange Rate
+    IF ekko-wkurs IS INITIAL.
+      MESSAGE i499(sy) WITH 'Exchange Rate is not maintained in PO' ekko-ebeln.
+    ENDIF.
+
+    IF zicg_ta_mmlcappl-wkurs IS INITIAL.
+      zicg_ta_mmlcappl-wkurs = ekko-wkurs.
+    ELSEIF zicg_ta_mmlcappl-wkurs <> ekko-wkurs.
+      MESSAGE e499(sy) WITH 'Exchange Rate ' ekko-wkurs 'does not match'
+                            zicg_ta_mmlcappl-wkurs.
+    ENDIF.
+
+* this block is new added - agar PO ki currency non-INR hai lekin LC
+* category DOM hai, user ko turant warn karo - shayad category
+* select karna bhool gaya
+    IF ekko-waers <> 'INR' AND zicg_ta_mmlcappl-lc_category = 'DOM'.
+      MESSAGE 'This PO is in foreign currency. This LC is marked Domestic — please verify LC Category.' TYPE 'E'.
+    ENDIF.
+
+*   Set & Check Curr
+    IF zicg_ta_lcap_trn-waers IS INITIAL.
+      zicg_ta_lcap_trn-waers = ekko-waers.
+    ELSEIF zicg_ta_lcap_trn-waers <> ekko-waers.
+      MESSAGE e499(sy) WITH 'Currency' ekko-waers 'does not match'
+                            zicg_ta_lcap_trn-waers.
+    ENDIF.
+    zicg_ta_mmlcappl-waers = zicg_ta_lcap_trn-waers .
+*    IF ZICG_TA_MMLCAPPL-HKTID IS INITIAL.
+**      ZICG_TA_MMLCAPPL-HKTID = EKKO-ZZHKTID.
+*    ENDIF.
+
+*   Set Description - 1st Item of 1st PO
+    IF zicg_ta_lcap_trn-maktx IS INITIAL.
+      SELECT SINGLE txz01 FROM ekpo
+        INTO zicg_ta_lcap_trn-maktx
+        WHERE ebeln EQ ekko-ebeln.
+    ENDIF.
+
+*    *   this block is new added - tracker #44: 45A subject PO ke item text se
+*   auto aaye. Sirf khaali hone par - user ne likha hai to overwrite nahi.
+    IF zicg_ta_mmlcappl-desc_of_goods IS INITIAL.
+      zicg_ta_mmlcappl-desc_of_goods = zicg_ta_lcap_trn-maktx.
+    ENDIF.
+
+    itab-aedat = ekko-bedat.
+*   Insert by Srikanth
+    itab-zterm = ekko-zterm.
+    itab-inco1 = ekko-inco1.
+*    itab-poval      = lv_po_total_val.     " PO ka original total value
+*    itab-lcamt       = lv_avail_bal.        " default = jitna available hai
+*    itab-po_balance = 0.                    " abhi lcamt = avail hai, balance 0 dikhega by default; user amount kam karega to balance banega
+        itab-poval      = lv_po_total_val.     " PO ka original total value
+    CLEAR itab-lcamt.                      "this line is changed - LC Amount user khud bharega, PO amount auto copy nahi (tracker #37)
+    itab-po_balance = lv_avail_bal.        "this line is changed - abhi LC amount 0 hai, to poora available balance dikhe
+
+*   this line is new added - Applicant / Consignee / Beneficiary ko
+*   company code, PO plant aur vendor master se auto-fill karo.
+*   Sirf khaali fields bharte hain, user ka edit safe rehta hai.
+    PERFORM autofill_lc_parties USING itab-ebeln.
+
+*    APPEND itab.          "this line is removed - neeche MODIFY / APPEND phir se row jodta tha, har naya PO do baar aata tha ("Duplicate Entry" message)
+
+****Fetch Performa Inv No and Dt.
+    tebeln = itab-ebeln.
+
+* Following Lines Commented by Alpesh Starts ****************
+*    CALL FUNCTION 'READ_TEXT'
+*      EXPORTING
+*        id                            = 'F09'
+*        language                      = SY-LANGU
+*        name                          = tebeln
+*        object                        = 'EKKO'
+*      tables
+*        lines                         = itext.
+*
+*    loop at itext.
+*      itab-perin = itext-TDLINE.
+*    endloop.
+* Following Lines Commented by Alpesh Ends ****************
+
+    CLEAR itext.
+
+* Following Lines Commented by Alpesh Starts ****************
+*    CALL FUNCTION 'READ_TEXT'
+*      EXPORTING
+*        id                            = 'F10'
+*        language                      = SY-LANGU
+*        name                          = tebeln
+*        object                        = 'EKKO'
+*      tables
+*        lines                         = itext.
+* Following Lines Commented by Alpesh Ends ****************
+
+    LOOP AT itext.
+      itab-perdt = itext-tdline.
+    ENDLOOP.
+*   End Insert .
+
+*    select * from EKPO
+*    where  EBELN = ITAB-EBELN.
+
+*      CALL FUNCTION 'ZCAL_TAX'
+*           EXPORTING
+*                p_ebeln = ekpo-ebeln
+*                p_ebelp = ekpo-ebelp
+*           IMPORTING
+*                e_kwert = mwert.
+*
+*      mwert = mwert + mwert.
+*    endselect.
+*    ITAB-POVAL = MWERT.
+  ENDIF.
+  MODIFY itab INDEX tc-current_line. " this line is changed - TRANSPORTING hataya, poori row persist ho (Srikanth ka original comment context bana rakha)
+* this block is changed - row sirf tab jodo jab is line par pehle se koi
+* row nahi hai (nayi line). T_ZEILE delete ke baad purana reh jaata tha,
+* us par bharosa karne se naya PO gayab ho sakta tha.
+  IF sy-subrc NE 0.
+    APPEND itab.
+  ENDIF.
+ENDMODULE.                 " get_podet  INPUT       " get_podet  INPUT
+*&---------------------------------------------------------------------*
+*&      Module  GET_LAST_NEGOTIATION_DATE  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE get_last_negotiation_date INPUT.
+
+*  IF zicg_ta_lcap_trn-lastnego IS NOT INITIAL.
+*
+*    zicg_ta_lcap_trn-lastship =
+*      zicg_ta_lcap_trn-lastnego - 21.
+*
+*  ELSE.
+*
+*    CLEAR zicg_ta_lcap_trn-lastship.
+*
+*  ENDIF.
+
+*   IF NOT zicg_ta_lcap_trn-lastship IS INITIAL.
+*    zicg_ta_lcap_trn-lastnego = zicg_ta_lcap_trn-lastship + 21.
+*
+*    IF zicg_ta_mmlcappl-expdate IS INITIAL                       "this line is new added
+*    OR zicg_ta_mmlcappl-expdate < zicg_ta_lcap_trn-lastship.     "this line is new added
+*      zicg_ta_mmlcappl-expdate = zicg_ta_lcap_trn-lastship + 21. "this line is new added
+*    ENDIF.                                                       "this line is new added
+*  ENDIF.
+
+ENDMODULE.                 " GET_LAST_NEGOTIATION_DATE  INPUT
+*&---------------------------------------------------------------------*
+*&      Module  user_command_0101  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE user_command_0101 INPUT.
+
+  CASE sy-ucomm .
+    WHEN 'CHOS'.
+      GET CURSOR FIELD g_field LINE g_line.
+*        get cursor line  g_line.
+      IF g_field EQ 'ITAB-EBELN'.
+        READ TABLE itab INDEX g_line.
+        CHECK sy-subrc EQ 0.
+        SET PARAMETER ID 'BES' FIELD itab-ebeln.
+        CALL TRANSACTION 'ME23N' AND SKIP FIRST SCREEN.
+      ENDIF.
+    WHEN 'SALL'.
+      LOOP AT itab.
+        itab-sele = 'X'.
+        MODIFY itab.
+      ENDLOOP.
+    WHEN 'DSAL'.
+      LOOP AT itab.
+        itab-sele = ' '.
+        MODIFY itab.
+      ENDLOOP.
+    WHEN 'DELR'.
+      DELETE itab WHERE sele EQ 'X'.
+
+  ENDCASE.
+
+
+  DATA: lv_po_lines TYPE i.          "this line is new added
+
+* this line is new added - drop stray blank rows first, so they can never be misread as a "duplicate" of your real row
+  DELETE itab WHERE ebeln IS INITIAL.
+
+* Delete Duplicate PO's - only meaningful when there's more than one row, so a single genuine PO line can never be wrongly flagged/removed
+  DESCRIBE TABLE itab LINES lv_po_lines.        "this line is new added
+  IF lv_po_lines > 1.                            "this line is new added
+    SORT itab BY ebeln.
+    DELETE ADJACENT DUPLICATES FROM itab COMPARING ebeln.
+    IF sy-subrc EQ 0.
+      MESSAGE s002(sy) WITH 'Duplicate Entry for PO Number will be deleted '.
+    ENDIF.
+  ENDIF.                                          "this line is new added
+
+* Re Sort
+  SORT itab BY zeile.
+* this block is new added - ZEILE renumber, taaki delete ke baad naya PO purani line number se collide na kare
+  LOOP AT itab.
+    itab-zeile = sy-tabix.
+    MODIFY itab.
+  ENDLOOP.
+* Recalculate PO Balance for each line based on available balance across LCs
+  LOOP AT itab.
+    DATA: lv_recalc_total TYPE ekpo-netwr,
+          lv_recalc_used  TYPE zicg_ta_lcap_trn-lcamt,
+          lv_recalc_avail TYPE zicg_ta_lcap_trn-lcamt.
+
+    PERFORM get_po_available_balance USING itab-ebeln
+                                            zicg_ta_mmlcappl-lcintnum
+                                   CHANGING lv_recalc_total
+                                            lv_recalc_used
+                                            lv_recalc_avail.
+
+    itab-po_balance = lv_recalc_avail - itab-lcamt.
+*   this block is new added - balance minus mein gaya to screen par dump
+*   (Sign lost) aata tha. 0 karo aur user ko warning do.
+    IF itab-po_balance < 0.
+      MESSAGE s499(sy) DISPLAY LIKE 'W'
+        WITH 'LC Amount for PO' itab-ebeln 'exceeds available balance' lv_recalc_avail.
+      itab-po_balance = 0.
+    ENDIF.
+    MODIFY itab.
+  ENDLOOP.
+
+* Calculate Total LC Value
+  CLEAR g_total.
+  LOOP AT itab.
+    g_total = g_total + itab-lcamt.
+  ENDLOOP.
+
+* this block is changed - LCBNKAMT yahan set nahi hoga (root cause tha:
+* tab 101 par aate hi LC Bank Value wapas PO total ban jaati thi).
+* Ab sirf Amount of Material sync hota hai, baaki chain CALC_LC_AMOUNT se
+  IF mcode NE 'DISP'.                                  "this line is new added - checker/display mein value mat chhedo
+    zicg_ta_mmlcappl-amt_of_material = g_total.
+  ENDIF.                                               "this line is new added
+
+  PERFORM calc_lc_amount.                              "this line is new added
+
+* Utilized LC Amount in INR based on LC Real Value
+
+
+ENDMODULE.                 " user_command_0101  INPUT
+
+
+
+*&---------------------------------------------------------------------*
+*& Module SAVE_ITAB_LINE INPUT   " this MODULE is new added
+*&---------------------------------------------------------------------*
+MODULE save_itab_line INPUT.
+  MODIFY itab INDEX tc-current_line.
+ENDMODULE.
+
+
+*Messages
+*----------------------------------------------------------
+*
+* Message class: SY
+*002   &
+*499   & & & &

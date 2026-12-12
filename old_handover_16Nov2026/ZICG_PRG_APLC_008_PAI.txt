@@ -1,0 +1,1472 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PAI
+*&---------------------------------------------------------------------*
+*{   REPLACE        GDVK901322                                        1
+*\*----------------------------------------------------------------------*
+*----------------------------------------------------------------------*
+*}   REPLACE
+***INCLUDE ZMM_LC_ENTRY_PAI .
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*&      Module  exit  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE exit INPUT.
+* this block is new added - function code / screen pehle hi yaad rakho.
+* Cancel Draft ke andar Yes/No popup SY-UCOMM aur SY-DYNNR badal deta
+* hai, warna cancel ke baad bhi "Unsaved changes" popup aata tha
+  DATA: lv_exit_ucomm TYPE sy-ucomm,                                "this line is new added
+        lv_exit_dynnr TYPE sy-dynnr.                                "this line is new added
+  lv_exit_ucomm = sy-ucomm.                                         "this line is new added
+  lv_exit_dynnr = sy-dynnr.                                         "this line is new added
+
+* this block is new added - Cancel Draft (exit-type button, taaki khaali
+* mandatory field hone par bhi chale)
+  IF lv_exit_ucomm = 'CANCDRFT'.                                    "this line is changed
+    DATA: lv_cancel_done TYPE c.                                    "this line is new added
+    CLEAR lv_cancel_done.                                           "this line is new added
+    PERFORM cancel_draft_lc CHANGING lv_cancel_done.                "this line is new added
+    IF lv_cancel_done IS INITIAL.                                   "this line is new added - No / guard fail: screen par hi raho
+      LEAVE TO SCREEN 100.                                          "this line is new added
+    ENDIF.                                                          "this line is new added
+   ENDIF.                                                            "this line is new added
+
+* this block is new added - Back/Exit/Cancel par unsaved data warning
+* (sirf screen 100; agar ye module kisi aur screen par bhi laga ho to wahan asar nahi)
+  IF lv_exit_dynnr = '0100' AND lv_exit_ucomm NE 'CANCDRFT'.        "this line is changed - saved values
+    DATA: lv_exit_ok TYPE c.                                        "this line is new added
+    PERFORM confirm_exit_lc CHANGING lv_exit_ok.                    "this line is new added
+    IF lv_exit_ok IS INITIAL.                                       "this line is new added - Stay
+      LEAVE TO SCREEN 100.                                          "this line is new added
+    ENDIF.                                                          "this line is new added
+  ENDIF.                                                            "this line is new added
+
+  PERFORM clear_all.
+  CLEAR it_lc_rep.            "this line is new added - 107 ki list wapas aane par fresh load ho
+  SET SCREEN 0.
+  LEAVE SCREEN.
+ENDMODULE.                 " exit  INPUT
+
+*&---------------------------------------------------------------------*
+*& Module USER_COMMAND_0100 INPUT (SIMPLIFIED)
+*&---------------------------------------------------------------------*
+MODULE user_command_0100 INPUT.
+  flag = 0.
+  CASE ok_code.
+      """""""""" Terms & Conditions button
+    WHEN 'TERMS'.
+      CLEAR ok_code.
+*     this block is new added - Cancel par T&C ke changes wapas lo
+      gs_lc_105  = zicg_ta_mmlcappl.
+      gs_trn_105 = zicg_ta_lcap_trn.
+      CLEAR gv_105_ok.
+      CALL SCREEN 0105 STARTING AT 30 15
+                       ENDING AT 170 60.
+      IF gv_105_ok IS INITIAL.
+*       46A / 47A preview long text (Edit 46A/47A) se aata hai, woh alag
+*       save hota hai - use purani copy se overwrite nahi karte
+        gs_lc_105-addi_cond1 = zicg_ta_mmlcappl-addi_cond1.
+        gs_lc_105-addi_cond2 = zicg_ta_mmlcappl-addi_cond2.
+        zicg_ta_mmlcappl = gs_lc_105.
+        zicg_ta_lcap_trn = gs_trn_105.
+      ENDIF.
+      CLEAR ok_code.
+      """""""""""""" FInance
+    WHEN 'FIN'.
+*     this block is new added - Cancel / X par Finance popup ke changes wapas
+      gs_lc_104 = zicg_ta_mmlcappl.
+      CLEAR gv_104_ok.
+      CALL SCREEN 0104 STARTING AT 30 15
+                       ENDING AT 180 100.
+      IF gv_104_ok IS INITIAL.
+        zicg_ta_mmlcappl = gs_lc_104.
+      ENDIF.
+      CLEAR ok_code.
+  ENDCASE.
+  """"""""""
+  DATA: lv_ans TYPE i.
+
+  CLEAR ok_code.
+  ok_code = sy-ucomm.
+  IF ok_code IS INITIAL.                     "this line is new added - Enter: cursor kahan tha yaad rakho
+    GET CURSOR FIELD gv_cursor_100.          "this line is new added
+  ENDIF.                                     "this line is new added
+
+  IF zicg_ta_mmlcappl-lcintnum IS NOT INITIAL.
+    gv_tdname = zicg_ta_mmlcappl-lcintnum.
+  ELSE.
+    gv_tdname = '9999999999'.
+  ENDIF.
+
+  CASE ok_code.
+    WHEN 'REJECT'.
+      DATA: lv_rej_ans    TYPE c,              "this line is new added
+            lv_rej_reason TYPE char100,        "this line is new added
+            lv_rej_quest  TYPE string.         "this line is new added
+
+      DATA: lv_rej_ok TYPE c.                                                "this line is new added
+      PERFORM check_lc_not_changed CHANGING lv_rej_ok.                       "this line is new added - dusre checker ne pehle hi approve/reject kar di ho to rok do
+      IF lv_rej_ok IS INITIAL.                                               "this line is new added
+        CLEAR ok_code.                                                       "this line is new added
+        EXIT.                                                                "this line is new added
+      ENDIF.                                                                 "this line is new added
+
+      CONCATENATE 'Do you want to reject LC' zicg_ta_mmlcappl-lcintnum '?'   "this line is new added
+        INTO lv_rej_quest SEPARATED BY space.                                "this line is new added
+
+      CALL FUNCTION 'POPUP_TO_CONFIRM'
+        EXPORTING
+          titlebar              = 'Confirm Rejection'
+          text_question         = lv_rej_quest       "this line is changed - dynamic text with LC number
+          text_button_1         = 'Reject'
+          text_button_2         = 'Cancel'
+          default_button        = '2'
+          display_cancel_button = ' '                "this line is new added - removes the extra system Cancel(X) button
+        IMPORTING
+          answer                = lv_rej_ans.
+      IF lv_rej_ans NE '1'.
+        EXIT.
+      ENDIF.
+
+      PERFORM get_lc_rejection_reason CHANGING lv_rej_reason.
+      CHECK lv_rej_reason IS NOT INITIAL.
+
+      PERFORM rejection_process USING lv_rej_reason.
+      CLEAR it_lc_rep.
+      LEAVE TO SCREEN 0.          "this line is changed - screen 100 CALL SCREEN se khuli hai, caller 107 par wapas
+*    WHEN 'REJECT'.
+*      PERFORM rejection_process.
+*      CLEAR it_lc_rep.
+*      SET SCREEN 107.
+*      LEAVE SCREEN.
+
+    WHEN '3' OR 'CANCEL' OR 'BACK' OR 'EXIT'.
+      DATA: lv_exit_ok2 TYPE c.                                     "this line is new added
+      PERFORM confirm_exit_lc CHANGING lv_exit_ok2.                 "this line is new added - unsaved data warning
+      IF lv_exit_ok2 IS INITIAL.                                    "this line is new added - Stay
+        CLEAR ok_code.                                              "this line is new added
+        EXIT.                                                       "this line is new added
+      ENDIF.                                                        "this line is new added
+      PERFORM clear_all.
+      CLEAR: zicg_ta_mmlcappl, itab, t_lcamt, t_zeile, mcode.
+      REFRESH: itab, t_lcamt, t_zeile.
+      CLEAR it_lc_rep.            "this line is new added - 107 ALV refresh ho
+      LEAVE TO SCREEN 0.          "this line is changed
+
+    WHEN 'SAVE' OR 'SEND' OR 'APPROVAL' OR 'BANK' OR 'ACCEPT' OR 'COMPLETE'.
+
+      DATA: lv_val_ok TYPE c.              "this line is new added
+
+      PERFORM calc_lc_amount.              "this line is new added - save/send se pehle fresh amount, Enter dabana zaroori nahi
+
+*     this block is new added - PO Copy / PI Copy mandatory, same as BG's
+*     ZZSOFTCOPY/ZZPOTENDER check. Fires on SAVE too (matches BG).
+*     SAVE par bhi zaroori, kyunki Mail to Vendor draft se hi jaata hai
+*     aur usme PO/PI files attach honi chahiye.
+      IF zicg_ta_mmlcappl-po_copy IS INITIAL.
+        MESSAGE 'Purchase Order Copy is mandatory' TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+      IF zicg_ta_mmlcappl-pi_copy IS INITIAL.
+        MESSAGE 'Performa Invoice Copy is mandatory' TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.                                                                 "this line is new added
+*     this block is new added - BG jaisa: SAVE (draft) par bhi user sirf apni
+*     Company Code + Vertical (ZLC_USR_VERT) ki LC. Pehle ye check sirf
+*     SEND/APPROVAL par tha, isliye doosri Company ke PO se (PO ki Company
+*     header mein aa jaati hai) ya doosre Vertical ka draft save ho jaata tha.
+      PERFORM load_lc_user_vert.
+      IF gv_lcuv_allb NE 'X' AND zicg_ta_mmlcappl-bukrs NOT IN gr_lcuv_bukrs.
+        MESSAGE |You are not authorized for Company Code { zicg_ta_mmlcappl-bukrs } (ZLC_USR_VERT)| TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+      IF zicg_ta_mmlcappl-vertical IS NOT INITIAL
+         AND gv_lcuv_allv NE 'X' AND zicg_ta_mmlcappl-vertical NOT IN gr_lcuv_vert.
+        MESSAGE |You are not authorized for Vertical { zicg_ta_mmlcappl-vertical } (ZLC_USR_VERT)| TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+*     end of new block
+
+*     this block is new added - bina PO ke SAVE nahi. 44C/43P/43T/40A/39A
+*     ZICG_TA_LCAP_TRN mein sirf PO line ke saath save hote hain - PO
+*     na ho to ye fields DB mein jaati hi nahi aur reopen par blank aati hain
+      DELETE itab WHERE ebeln IS INITIAL.                                      "this line is new added - blank rows count na hon
+      IF itab[] IS INITIAL.                                                    "this line is new added
+        MESSAGE 'Please attach at least one Purchase Order before saving' TYPE 'S' DISPLAY LIKE 'E'.   "this line is new added
+        CLEAR ok_code.                                                         "this line is new added
+        EXIT.                                                                  "this line is new added
+      ENDIF.                                                                   "this line is new added
+*     this block is new added - LC Category aur PO currency match. PO attach
+*     par check tha, lekin baad mein category badal kar Save/Send ho jaata tha
+*     (Domestic LC GBP mein ban gayi). Domestic = sirf INR, Foreign = non-INR.
+      IF zicg_ta_mmlcappl-lc_category EQ 'DOM'
+         AND zicg_ta_lcap_trn-waers IS NOT INITIAL
+         AND zicg_ta_lcap_trn-waers NE 'INR'.
+        MESSAGE 'PO is in foreign currency. Please select LC Category Foreign.' TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+      IF zicg_ta_mmlcappl-lc_category EQ 'FRGN'
+         AND zicg_ta_lcap_trn-waers EQ 'INR'.
+        MESSAGE 'PO is in INR. Please select LC Category Domestic.' TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+*     this block is new added - negative Balance (Advance > Sub Total) par save nahi
+      IF zicg_ta_mmlcappl-lc_category NE 'FRGN'
+         AND zicg_ta_mmlcappl-balance_amt < 0.
+        MESSAGE 'Amount Advanced cannot be more than Sub Total less TDS' TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+*     this block is new added - CGST+SGST aur IGST ek saath nahi (SAVE par bhi)
+      IF zicg_ta_mmlcappl-lc_category NE 'FRGN'
+         AND zicg_ta_mmlcappl-cgst IS NOT INITIAL
+         AND zicg_ta_mmlcappl-igst IS NOT INITIAL.
+        MESSAGE 'Maintain either CGST/SGST or IGST, not both' TYPE 'S' DISPLAY LIKE 'E'.
+        CLEAR ok_code.
+        EXIT.
+      ENDIF.
+*     this block is new added - stage-wise validation (PO check, amount
+*     block, dates, closure reason, attachments — sab isme cover hai).
+*     SAVE ko validate nahi karta, taaki incomplete draft park ho sake.
+      CLEAR lv_val_ok.              "this line is new added
+      PERFORM validate_lc_action USING    ok_code
+                                 CHANGING lv_val_ok.
+      IF lv_val_ok IS INITIAL.
+        CLEAR ok_code.        "this line is new added - fixes screen freeze, EXIT was skipping the CLEAR at end of module
+        EXIT.
+      ENDIF.
+
+*     this block is changed - limit check SAVE/SEND/APPROVAL/BANK/ACCEPT
+*     par chalta hai jab House Bank select hai - lekin COMPLETE
+*     (Closure) is check se explicitly bahar, kyunki closure limit
+*     ko consume nahi, release kar raha hota hai
+      IF zicg_ta_mmlcappl-hbkid IS NOT INITIAL
+         AND gv_lc_alloc_type NE c_compl.
+             PERFORM get_lc_remaining_balance.
+*       this block is new added - limit master hi nahi hai to alag message
+        IF gv_lc_limit_found IS INITIAL.                                          "this line is new added
+          MESSAGE s499(sy) DISPLAY LIKE 'E'                                       "this line is new added
+                  WITH 'LC limit not maintained for House Bank' zicg_ta_mmlcappl-hbkid '- please contact Finance'.
+          CLEAR ok_code.                                                          "this line is new added
+          EXIT.                                                                   "this line is new added
+        ENDIF.                                                                    "this line is new added
+          IF zicg_ta_mmlcappl-utilamnt > gv_lc_rem_limit.
+          MESSAGE s499(sy) DISPLAY LIKE 'E' WITH 'LC amount exceeds available bank limit. Available:' gv_lc_rem_limit.   "this line is changed
+          CLEAR ok_code.                                                                                                "this line is new added
+          EXIT.
+        ENDIF.
+      ENDIF.
+
+      PERFORM save_popup_message CHANGING lv_ans.
+      IF lv_ans NE 1.             "this line is new added - "No" par screen par hi raho, data lost na ho
+        CLEAR ok_code.            "this line is new added
+        EXIT.                     "this line is new added
+      ENDIF.                      "this line is new added
+
+*     this block is new added - kisi aur user ne beech mein LC badal di to rok do
+      DATA: lv_not_chg TYPE c.                             "this line is new added
+      PERFORM check_lc_not_changed CHANGING lv_not_chg.    "this line is new added
+      IF lv_not_chg IS INITIAL.                            "this line is new added
+        CLEAR ok_code.                                     "this line is new added
+        EXIT.                                              "this line is new added
+      ENDIF.                                               "this line is new added
+
+           "Route to correct form
+      CASE gv_lc_alloc_type.
+        WHEN c_normal.
+          IF ok_code = 'SAVE'.
+            PERFORM save_lc_only.
+          ELSE.
+            PERFORM save_and_action.
+          ENDIF.
+        WHEN c_amend.
+          PERFORM save_lc_amendment_data.
+        WHEN c_compl.
+          PERFORM save_lc_completion.
+      ENDCASE.
+
+      CLEAR it_lc_rep.                     "107 list wapas aane par fresh load ho
+
+* this block is changed - Save Draft par screen 100 par hi raho, baaki
+* actions (SEND/APPROVAL/BANK/ACCEPT/COMPLETE) par list par wapas
+      IF ok_code = 'SAVE'.                 "this line is new added
+*       Amendment/Closure ka fresh cycle pehli SAVE mein versb +1 kar
+*       chuka hai. Flag clear na kiya to dobara SAVE/SEND par phir +1
+*       hoga aur duplicate version banega.
+        CLEAR gv_lc_cycle_new.             "this line is new added
+        MOVE-CORRESPONDING zicg_ta_mmlcappl TO wa_lc_db.   "this line is new added - apni SAVE ke baad naya reference (versb / LC no.), warna SEND par galat 'changed by another user'
+*       naye LC ka number ban gaya - Create se Edit mode (title + SEND button)
+        gv_lc_mode = c_change.             "this line is new added
+        mcode      = 'EDIT'.               "this line is new added
+        CLEAR ok_code.                     "this line is new added
+      ELSE.                                "this line is new added
+        LEAVE TO SCREEN 0.                 "this line is changed - sirf action par list par wapas
+      ENDIF.                               "this line is new added
+
+    WHEN 'TXTALL'.
+      PERFORM long_text USING 'ZLC'.
+      CALL SCREEN 901.
+
+    WHEN 'ATTALL'.
+      PERFORM att_document_lc.
+
+    WHEN 'COMPARE'.
+      SUBMIT zicg_rpt_lc_compare WITH p_lcno = zicg_ta_mmlcappl-lcintnum
+        AND RETURN.
+
+    WHEN 'REL_HIST'.
+      CALL SCREEN 202 STARTING AT 5 5 ENDING AT 65 20.
+
+     WHEN 'AUDITLOG'.
+*     this block is changed - p_days / p_usnc ab LC ke apne data se
+*     jaayenge, warna report 90/90 default use karti thi aur commission
+*     galat calculate hota tha
+      DATA: lv_aud_days TYPE i,            "this line is new added
+            lv_aud_usnc TYPE i.            "this line is new added
+
+      PERFORM get_lc_period_days CHANGING lv_aud_days lv_aud_usnc.
+
+      SUBMIT zlc_rpt_audit_note
+        WITH p_bukrs = zicg_ta_mmlcappl-bukrs
+        WITH p_lcnum = zicg_ta_mmlcappl-lcintnum
+        WITH p_gjahr = zicg_ta_mmlcappl-gjahr
+        WITH p_versb = zicg_ta_mmlcappl-versb
+        WITH p_days  = lv_aud_days         "this line is new added
+        WITH p_usnc  = lv_aud_usnc         "this line is new added
+        AND RETURN.
+    WHEN 'MAILVEN'.                          "this block is new added
+      PERFORM mail_lc_to_vendor.
+
+*    WHEN 'MAILAUD'.                         "this block is removed - Auditor ab system mein (level 97)
+*      PERFORM mail_audit_note_to_auditor.
+    WHEN 'BANKLTR'.                         "this block is new added - Bank Request Letter PDF save + print
+      PERFORM download_lc_bank_letter.
+
+    WHEN 'REQ_SLIP'.
+      SUBMIT zicg_rpt_lc_req                                       "this block is changed - correct param name, p_bukrs/p_gjahr optional but passed for accuracy
+        WITH p_lcno  = zicg_ta_mmlcappl-lcintnum
+        WITH p_bukrs = zicg_ta_mmlcappl-bukrs
+        WITH p_gjahr = zicg_ta_mmlcappl-gjahr
+        AND RETURN.
+
+  ENDCASE.
+
+  CLEAR ok_code.
+* this line is new added - screen 0100 par OK-code field assign nahi hai,
+* isliye Enter dabane par SY-UCOMM pichla function (jaise REQ_SLIP) hi
+* rakhta tha aur wahi dobara chal jaata tha
+  CLEAR sy-ucomm.
+ENDMODULE.            " USER_COMMAND_0100  INPUT
+
+*&---------------------------------------------------------------------*
+*&      Module  get_intlcdet  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE get_intlcdet INPUT.
+  REFRESH itab.
+  CLEAR   itab.
+*  leave to list-processing.
+*  set pf-status space.
+*  select * from ZICG_TA_MMLCAPPL
+*  where lcintnum = ZICG_TA_MMLCAPPL-lcintnum.
+
+*  endselect.
+  SELECT SINGLE * FROM zicg_ta_mmlcappl
+  WHERE  lcintnum = zicg_ta_mmlcappl-lcintnum.
+  IF sy-subrc = 0.
+    IF zicg_ta_mmlcappl-lcdocno NE space AND mcode = 'CREA'.
+      MESSAGE e039.
+    ENDIF.
+    IF ( zicg_ta_mmlcappl-lcdocno EQ space ) OR ( zicg_ta_mmlcappl-lcdocno NE
+                                        space AND mcode <> 'CREA' ).
+      moutilamnt = zicg_ta_mmlcappl-utilamnt. "Old utilised amount for change
+      SELECT SINGLE * FROM lfa1        "option
+      WHERE  lifnr = zicg_ta_mmlcappl-lifnr.
+
+      SELECT SINGLE * FROM t012
+      WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+      AND    hbkid = zicg_ta_mmlcappl-hbkid.
+      IF sy-subrc = 0.
+        SELECT SINGLE * FROM bnka
+        WHERE  bankl = t012-bankl.
+        IF sy-subrc = 0.
+          SELECT SINGLE * FROM t012k
+          WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+          AND    hbkid = zicg_ta_mmlcappl-hbkid
+          AND    hktid = zicg_ta_mmlcappl-hktid.
+        ENDIF.
+      ENDIF.
+
+      SELECT zeile aedat ebeln poval tolerance reqno lcamt
+             zterm inco1 shpdt expdt perin perdt    " Added here shpdt expdt perin perdt
+      FROM zicg_ta_lcap_trn
+      INTO CORRESPONDING FIELDS OF zicg_ta_lcap_trn
+      WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+      AND    lcintnum = zicg_ta_mmlcappl-lcintnum
+      AND    gjahr = zicg_ta_mmlcappl-gjahr.
+        itab-zeile = zicg_ta_lcap_trn-zeile.
+        itab-aedat = zicg_ta_lcap_trn-aedat.
+        itab-ebeln = zicg_ta_lcap_trn-ebeln.
+        itab-poval = zicg_ta_lcap_trn-poval.
+        itab-tolerance = zicg_ta_lcap_trn-tolerance.
+        itab-reqno = zicg_ta_lcap_trn-reqno.
+        itab-lcamt = zicg_ta_lcap_trn-lcamt.
+        itab-olcamt = zicg_ta_lcap_trn-lcamt.
+*       Insert by Srikanth.
+        itab-zterm = zicg_ta_lcap_trn-zterm.
+        itab-inco1 = zicg_ta_lcap_trn-inco1.
+        itab-shpdt = zicg_ta_lcap_trn-shpdt.
+        itab-expdt = zicg_ta_lcap_trn-expdt.
+        itab-perin = zicg_ta_lcap_trn-perin.
+        itab-perdt = zicg_ta_lcap_trn-perdt.
+*       end Insert .
+        APPEND itab.
+        CLEAR  itab.
+      ENDSELECT.
+      SELECT SINGLE zterm partship tranship period lctype intper intdays
+                     gsber bupla maktx waers lcconfirm lastship lastnego
+                      rtype premium tolerance                    "this line is changed - tolerance add kiya
+                      FROM zicg_ta_lcap_trn
+                      INTO  CORRESPONDING FIELDS OF zicg_ta_lcap_trn
+                      WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+                      AND    lcintnum = zicg_ta_mmlcappl-lcintnum
+                      AND    gjahr = zicg_ta_mmlcappl-gjahr.
+
+      PERFORM read_vendor_bank_dtl.    "this line is new added - Vendor Bank Details reload
+    ENDIF.
+  ENDIF.
+  IF zicg_ta_mmlcappl-status = 'C'.
+    MESSAGE e002(sy) WITH 'This LC is cancelled'.
+  ENDIF.
+ENDMODULE.                 " get_intlcdet  INPUT
+*&---------------------------------------------------------------------*
+*&      Form  upd_data
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+FORM upd_data.
+  UPDATE zicg_ta_mmlcappl SET lcdocno = zicg_ta_mmlcappl-lcdocno
+                       lcdocdt = zicg_ta_mmlcappl-lcdocdt
+                       lcbnkamt = zicg_ta_mmlcappl-lcbnkamt
+                       crnoteamt = zicg_ta_mmlcappl-crnoteamt
+                       dbnoteamt = zicg_ta_mmlcappl-dbnoteamt
+                       lcrealamt = zicg_ta_mmlcappl-lcrealamt
+                       maxamtboe = zicg_ta_mmlcappl-maxamtboe
+                       expdate = zicg_ta_mmlcappl-expdate  " Added by Gufran
+                       wkurs = zicg_ta_mmlcappl-wkurs
+                       vertical =     zicg_ta_mmlcappl-vertical " Added by Surya
+                       bnkchrg = zicg_ta_mmlcappl-bnkchrg
+                       othchrg = zicg_ta_mmlcappl-othchrg
+                       utilamnt = zicg_ta_mmlcappl-utilamnt
+                       fdnum = zicg_ta_mmlcappl-fdnum
+                       fdwef = zicg_ta_mmlcappl-fdwef
+                       fddate = zicg_ta_mmlcappl-fddate
+                       fddue = zicg_ta_mmlcappl-fddue
+                       fdamnt = zicg_ta_mmlcappl-fdamnt
+                       fdintrate = zicg_ta_mmlcappl-fdintrate
+                       fdmatamnt = zicg_ta_mmlcappl-fdmatamnt
+                       marginperc = zicg_ta_mmlcappl-marginperc
+                       marginamnt = zicg_ta_mmlcappl-marginamnt
+                       card_rate  = zicg_ta_mmlcappl-card_rate
+                       lc_ex_rate  = zicg_ta_mmlcappl-lc_ex_rate
+                       mu_ex_rate  = zicg_ta_mmlcappl-mu_ex_rate
+                       "" Added By Surya.
+                       amt_of_material = zicg_ta_mmlcappl-amt_of_material
+                       add_gst = zicg_ta_mmlcappl-add_gst
+                       sub_total = zicg_ta_mmlcappl-sub_total
+                       less_tds = zicg_ta_mmlcappl-less_tds
+                       amt_adv_minus = zicg_ta_mmlcappl-amt_adv_minus
+                       balance_amt = zicg_ta_mmlcappl-balance_amt
+                       add_interest = zicg_ta_mmlcappl-add_interest
+                       interest_day =  zicg_ta_mmlcappl-interest_day
+                       cgst = zicg_ta_mmlcappl-cgst
+                       sgst = zicg_ta_mmlcappl-sgst
+                       igst = zicg_ta_mmlcappl-igst
+                       add_gst_interest = zicg_ta_mmlcappl-add_gst_interest
+                       debit_note = zicg_ta_mmlcappl-debit_note
+                       less_tds_10 = zicg_ta_mmlcappl-less_tds_10
+                       total_interest = zicg_ta_mmlcappl-total_interest
+                       var_lc_amt = zicg_ta_mmlcappl-var_lc_amt
+                       amt_in_word = zicg_ta_mmlcappl-amt_in_word
+                       """""""""
+                       "" Added By Surya - Terms And Conditions fields
+                       var_in_lc_amt = zicg_ta_mmlcappl-var_in_lc_amt
+                       credit_avl_by = zicg_ta_mmlcappl-credit_avl_by
+                       usance_drafts = zicg_ta_mmlcappl-usance_drafts
+                       drafts_drawn = zicg_ta_mmlcappl-drafts_drawn
+                       deferred_payment = zicg_ta_mmlcappl-deferred_payment
+                       shimpent_from = zicg_ta_mmlcappl-shimpent_from
+                       shimpent_to = zicg_ta_mmlcappl-shimpent_to
+                       desc_of_goods = zicg_ta_mmlcappl-desc_of_goods
+                       addi_cond1 = zicg_ta_mmlcappl-addi_cond1
+                       addi_cond2 = zicg_ta_mmlcappl-addi_cond2
+                       charges = zicg_ta_mmlcappl-charges
+                       doc_present = zicg_ta_mmlcappl-doc_present
+                       confirm_inst = zicg_ta_mmlcappl-confirm_inst
+                       credit_to_advised = zicg_ta_mmlcappl-credit_to_advised
+                       instruc_for_bnk = zicg_ta_mmlcappl-instruc_for_bnk
+                       credit_mode = zicg_ta_mmlcappl-credit_mode
+                       """""""""
+  WHERE bukrs = zicg_ta_mmlcappl-bukrs
+  AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+  AND   gjahr = zicg_ta_mmlcappl-gjahr.
+
+  UPDATE zicg_ta_lcap_trn SET tolerance = zicg_ta_lcap_trn-tolerance
+  WHERE bukrs = zicg_ta_mmlcappl-bukrs
+  AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+  AND   gjahr = zicg_ta_mmlcappl-gjahr.
+
+  LOOP AT itab.
+    UPDATE zicg_ta_lcap_trn SET lcamt = itab-lcamt
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+    AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+    AND   gjahr = zicg_ta_mmlcappl-gjahr
+    AND   zeile = itab-zeile.
+
+    UPDATE zicg_ta_mmlc SET utilamnt = utilamnt + itab-lcamt
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+    AND   reqno = itab-reqno
+    AND   ebeln = itab-ebeln.
+  ENDLOOP.
+
+  LOOP AT itab.
+    SELECT SINGLE * FROM zicg_ta_mmlc
+    WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+    AND    reqno = itab-reqno
+    AND   ebeln = itab-ebeln.
+    IF sy-subrc = 0.
+      CLEAR : mbalamt.
+      mbalamt = zicg_ta_mmlc-poval - zicg_ta_mmlc-utilamnt.
+      IF mbalamt = 0.
+        UPDATE zicg_ta_mmlc
+        SET    reqstat = 'C'
+        WHERE bukrs = zicg_ta_mmlcappl-bukrs
+        AND   reqno = itab-reqno
+        AND   ebeln = itab-ebeln.
+      ENDIF.
+    ENDIF.
+  ENDLOOP.
+
+
+* Recalculate and save total PO Balance to header " Suryakant
+  CLEAR zicg_ta_mmlcappl-po_balance.
+  LOOP AT itab.
+    zicg_ta_mmlcappl-po_balance = zicg_ta_mmlcappl-po_balance + itab-po_balance.
+  ENDLOOP.
+  UPDATE zicg_ta_mmlcappl SET po_balance = zicg_ta_mmlcappl-po_balance
+  WHERE bukrs = zicg_ta_mmlcappl-bukrs
+  AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+  AND   gjahr = zicg_ta_mmlcappl-gjahr.
+*  END NEW BLOCK
+
+
+ENDFORM.                    " upd_data
+*&---------------------------------------------------------------------*
+*&      Form  enable_save
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+FORM enable_save.
+  LOOP AT itab.
+    AT LAST.
+      SUM.
+      mtotval = itab-lcamt.
+    ENDAT.
+  ENDLOOP.
+  DESCRIBE TABLE itab LINES lin.
+  CLEAR : i_message_tab.
+  DATA  : v_text(60).
+
+
+*  IF ZICG_TA_MMLCAPPL-BUKRS EQ SPACE OR ZICG_TA_MMLCAPPL-GJAHR EQ SPACE OR
+*     ZICG_TA_LCAP_TRN-GSBER EQ SPACE OR ZICG_TA_LCAP_TRN-BUPLA EQ SPACE OR
+*     ZICG_TA_LCAP_TRN-WAERS EQ SPACE OR ZICG_TA_LCAP_TRN-LCTYPE EQ SPACE OR
+*    ZICG_TA_MMLCAPPL-LIFNR EQ SPACE OR ZICG_TA_LCAP_TRN-MAKTX EQ SPACE OR
+*     ZICG_TA_LCAP_TRN-LASTSHIP EQ SPACE OR
+*     ZICG_TA_LCAP_TRN-LASTNEGO EQ SPACE OR
+*     ZICG_TA_MMLCAPPL-LCBNKAMT EQ SPACE OR
+*     ZICG_TA_MMLCAPPL-HBKID EQ SPACE OR
+*     ZICG_TA_MMLCAPPL-HKTID EQ SPACE OR
+*     ZICG_TA_MMLCAPPL-LCAPPAMT EQ SPACE OR
+*     ZICG_TA_MMLCAPPL-LCREALAMT EQ SPACE  OR MTOTVAL <> MLCBNKAMT OR
+*     MLCBNKAMT = 0 OR MTOTVAL = 0 OR LIN = 0.
+*    EXCL_PF-FCODE = 'SAVE'.
+*    APPEND EXCL_PF.
+*  ELSE.
+*    FLAG = 1.
+*  ENDIF.
+
+  IF zicg_ta_mmlcappl-lcdocno EQ space  OR zicg_ta_mmlcappl-lcdocdt IS INITIAL.
+*{   DELETE         GDVK901322                                        1
+*\    V_TEXT = TEXT-E09.
+*\    perform f_message_append TABLES I_MESSAGE_TAB
+*\                             using 'ZICG_APLC' 'E' '000' V_TEXT.
+*}   DELETE
+  ENDIF.
+  IF zicg_ta_mmlcappl-bukrs EQ space .
+    v_text = TEXT-e10.
+    PERFORM f_message_append TABLES i_message_tab
+                             USING 'ZICG_APLC' 'E' '000' v_text.
+  ENDIF.
+  IF zicg_ta_mmlcappl-gjahr EQ space .
+    v_text = TEXT-e11.
+    PERFORM f_message_append TABLES i_message_tab
+                             USING 'ZICG_APLC' 'E' '000' v_text.
+  ENDIF.
+*  Commented by Srikanth A
+*  IF ZICG_TA_LCAP_TRN-GSBER EQ SPACE OR ZICG_TA_LCAP_TRN-BUPLA EQ SPACE.
+*    V_TEXT = TEXT-E12.
+*    perform f_message_append TABLES I_MESSAGE_TAB
+*                             using 'ZICG_APLC' 'E' '000' V_TEXT.
+*  ENDIF.
+*  End Comment
+*  Insert by Srikanth A
+*{   DELETE         GDVK901322                                        2
+*\  IF ZICG_TA_LCAP_TRN-GSBER EQ SPACE .
+*\    V_TEXT = TEXT-E12.
+*\    perform f_message_append TABLES I_MESSAGE_TAB
+*\                             using 'ZICG_APLC' 'E' '000' V_TEXT.
+*\  ENDIF.
+*}   DELETE
+*  End Insert
+*{   DELETE         GDVK901322                                        3
+*\  IF ZICG_TA_LCAP_TRN-GSBER EQ SPACE .
+*\    V_TEXT = TEXT-E12.
+*\    perform f_message_append TABLES I_MESSAGE_TAB
+*\                             using 'ZICG_APLC' 'E' '000' V_TEXT.
+*\  ENDIF.
+*}   DELETE
+*
+*  IF zicg_ta_lcap_trn-waers EQ space OR zicg_ta_lcap_trn-lctype EQ space.
+*    v_text = TEXT-e13.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+*  IF zicg_ta_mmlcappl-lifnr EQ space OR zicg_ta_lcap_trn-maktx EQ space.
+*    v_text = TEXT-e14.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+*  IF zicg_ta_lcap_trn-lastship IS INITIAL OR zicg_ta_lcap_trn-lastnego IS INITIAL.
+*    v_text = TEXT-e15.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+*  IF zicg_ta_mmlcappl-lcbnkamt IS INITIAL .
+*    v_text = TEXT-e16.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+**{   REPLACE        GDVK901322                                        4
+**\  IF ZICG_TA_MMLCAPPL-HBKID IS INITIAL OR ZICG_TA_MMLCAPPL-HKTID IS INITIAL.
+*  IF zicg_ta_mmlcappl-hbkid IS INITIAL.
+**}   REPLACE
+*    v_text = TEXT-e17.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+**{   REPLACE        GDVK901322                                        5
+**\  IF ZICG_TA_MMLCAPPL-LCAPPAMT is initial OR ZICG_TA_MMLCAPPL-LCREALAMT IS INITIAL.
+*  IF zicg_ta_mmlcappl-lcrealamt IS INITIAL.
+**}   REPLACE
+*    v_text = TEXT-e18.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+*  IF mtotval <> mlcbnkamt .
+*    v_text = TEXT-e19.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+*  IF mlcbnkamt = 0 OR mtotval = 0 OR lin = 0.
+*    v_text = TEXT-e20.
+*    PERFORM f_message_append TABLES i_message_tab
+*                             USING 'ZICG_APLC' 'E' '000' v_text.
+*  ENDIF.
+
+ENDFORM.                    " enable_save
+*&---------------------------------------------------------------------*
+*&      Form  clear_all
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+
+FORM clear_all.
+  REFRESH : itab, t_lcamt.
+  CLEAR: go_gos_manager, gv_gos_lcno.
+  CLEAR: gv_copy_ind, gv_ref_lcno.        "this line is new added
+  CLEAR: gv_lc_cycle_new.                 "this line is new added
+  REFRESH: it_attch, it_attach, it_buf.   "this line is new added - custom attachment memory saaf
+  CLEAR: gv_cur_versb.                    "this line is new added
+  CLEAR: gv_tds_init, gv_tds_manual, gv_tds_auto.      "this line is new added
+  CLEAR : ok_code, save_ok, mcode, zicg_ta_mmlcappl-lcintnum,zicg_ta_mmlcappl-bukrs,
+  zicg_ta_mmlcappl-gjahr, zicg_ta_lcap_trn-gsber, zicg_ta_lcap_trn-bupla,
+  zicg_ta_lcap_trn-waers, zicg_ta_mmlcappl-lcdocdt, zicg_ta_mmlcappl-lcdocno,
+  zicg_ta_mmlcappl-lcappamt,zicg_ta_lcap_trn-lctype,zicg_ta_mmlcappl-lifnr, lfa1-name1,
+  zicg_ta_lcap_trn-maktx,zicg_ta_lcap_trn-partship,zicg_ta_lcap_trn-tranship,
+  zicg_ta_mmlcappl-lcbnkamt,zicg_ta_mmlcappl-maxamtboe,zicg_ta_lcap_trn-tolerance,
+  zicg_ta_mmlcappl-crnoteamt,zicg_ta_mmlcappl-dbnoteamt,zicg_ta_mmlcappl-lcrealamt,
+  zicg_ta_mmlcappl-hbkid, bnka-banka, bnka-brnch,zicg_ta_mmlcappl-hktid, t012k-bankn,
+  zicg_ta_mmlcappl-wkurs,zicg_ta_mmlcappl-utilamnt,zicg_ta_mmlcappl-bnkchrg,
+  zicg_ta_mmlcappl-othchrg, zicg_ta_mmlcappl-fdnum,zicg_ta_mmlcappl-fddate,zicg_ta_mmlcappl-fdwef,
+  zicg_ta_mmlcappl-fddue,zicg_ta_mmlcappl-fdamnt,zicg_ta_mmlcappl-fdintrate,
+  zicg_ta_mmlcappl-fdmatamnt,zicg_ta_mmlcappl-marginperc,zicg_ta_mmlcappl-marginamnt,
+   mzeile, mcode, mtotcharg, mlcamt, mlcbnkamt, mtolamt, flag, mtotval,
+   zicg_ta_mmlcappl-card_rate,zicg_ta_mmlcappl-lc_ex_rate,zicg_ta_mmlcappl-mu_ex_rate.
+
+ENDFORM.                    " clear_all
+*&---------------------------------------------------------------------*
+*&      Module  get_pressedtab  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE get_pressedtab INPUT.
+  CASE ok_code.
+    WHEN 'TAB1'.
+      pressed_tab = 'TAB1'.
+    WHEN 'TAB2'.
+      pressed_tab = 'TAB2'.
+    WHEN 'TAB3'.
+      pressed_tab = 'TAB3'.
+    WHEN 'TAB4'.
+      pressed_tab = 'TAB4'.
+  ENDCASE.
+ENDMODULE.                 " get_pressedtab  INPUT
+*&---------------------------------------------------------------------*
+*&      Form  disp_dialog
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+FORM disp_dialog.
+  CALL FUNCTION 'POPUP_TO_CONFIRM'
+    EXPORTING
+      titlebar              = 'Cancel LC Document'
+      text_question         = 'Are you sure?'
+      text_button_1         = 'Yes'(001)
+      text_button_2         = 'No'(002)
+      display_cancel_button = 'X'
+      start_column          = 25
+      start_row             = 6
+    IMPORTING
+      answer                = mans
+    EXCEPTIONS
+      text_not_found        = 1
+      OTHERS                = 2.
+  IF mans = '1'.
+    UPDATE zicg_ta_mmlcappl
+    SET    lcdocno = space lcdocdt = '00000000'
+           lcbnkamt = space utilamnt = space crnoteamt = space
+           dbnoteamt = space bnkchrg = space othchrg = space
+           fdnum = space fddate = space fdwef = space
+           fddue = space fdamnt = space fdintrate = space
+           fdmatamnt = space  dnote = space status = 'C'
+    WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+    AND    lcintnum = zicg_ta_mmlcappl-lcintnum.
+
+    LOOP AT itab.
+      UPDATE zicg_ta_lcap_trn SET lcamt = 0
+      WHERE bukrs = zicg_ta_mmlcappl-bukrs
+      AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+      AND   gjahr = zicg_ta_mmlcappl-gjahr
+      AND   zeile = itab-zeile.
+
+*      UPDATE CVS/TA_MMLC SET utilamnt = utilamnt - itab-lcamt
+*      WHERE bukrs = ZICG_TA_MMLCAPPL-bukrs
+*      AND   reqno = itab-reqno
+*      AND   ebeln = itab-ebeln.
+    ENDLOOP.
+
+    IF sy-subrc = 0.
+      COMMIT WORK.
+      CALL FUNCTION 'POPUP_TO_DISPLAY_TEXT'
+        EXPORTING
+          titel        = 'Information'
+          textline1    = 'LC Document is now cancelled'
+          start_column = 25
+          start_row    = 6.
+    ENDIF.
+  ENDIF.
+ENDFORM.                    " disp_dialog
+*&---------------------------------------------------------------------*
+*&      Form  change_data
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+FORM change_data.
+  UPDATE zicg_ta_mmlcappl SET lcdocno = zicg_ta_mmlcappl-lcdocno
+                       lcdocdt = zicg_ta_mmlcappl-lcdocdt
+                       lcbnkamt = zicg_ta_mmlcappl-lcbnkamt
+                       crnoteamt = zicg_ta_mmlcappl-crnoteamt
+                       dbnoteamt = zicg_ta_mmlcappl-dbnoteamt
+                       lcrealamt = zicg_ta_mmlcappl-lcrealamt
+                       maxamtboe = zicg_ta_mmlcappl-maxamtboe
+                       bnkchrg = zicg_ta_mmlcappl-bnkchrg
+                       othchrg = zicg_ta_mmlcappl-othchrg
+                       utilamnt = zicg_ta_mmlcappl-utilamnt
+                       fdnum = zicg_ta_mmlcappl-fdnum
+                       fdwef = zicg_ta_mmlcappl-fdwef
+                       fddate = zicg_ta_mmlcappl-fddate
+                       fddue = zicg_ta_mmlcappl-fddue
+                       fdamnt = zicg_ta_mmlcappl-fdamnt
+                       fdintrate = zicg_ta_mmlcappl-fdintrate
+                       fdmatamnt = zicg_ta_mmlcappl-fdmatamnt
+                       marginperc = zicg_ta_mmlcappl-marginperc
+                       marginamnt = zicg_ta_mmlcappl-marginamnt
+                       lifnr = zicg_ta_mmlcappl-lifnr
+                       hbkid = zicg_ta_mmlcappl-hbkid
+                       hktid = zicg_ta_mmlcappl-hktid
+                       acctyp = zicg_ta_mmlcappl-acctyp
+                       status = zicg_ta_mmlcappl-status
+                       profoma =  zicg_ta_mmlcappl-profoma
+                       prof_date =  zicg_ta_mmlcappl-prof_date
+                       card_rate  = zicg_ta_mmlcappl-card_rate
+                       lc_ex_rate  = zicg_ta_mmlcappl-lc_ex_rate
+                       mu_ex_rate  = zicg_ta_mmlcappl-mu_ex_rate
+                       vertical =     zicg_ta_mmlcappl-vertical " Added by Surya
+                       " Added by Surya
+                       amt_of_material = zicg_ta_mmlcappl-amt_of_material
+                       add_gst = zicg_ta_mmlcappl-add_gst
+                       sub_total = zicg_ta_mmlcappl-sub_total
+                       less_tds = zicg_ta_mmlcappl-less_tds
+                       amt_adv_minus = zicg_ta_mmlcappl-amt_adv_minus
+                       balance_amt = zicg_ta_mmlcappl-balance_amt
+                       add_interest = zicg_ta_mmlcappl-add_interest
+                       interest_day =  zicg_ta_mmlcappl-interest_day
+                       cgst = zicg_ta_mmlcappl-cgst
+                       sgst = zicg_ta_mmlcappl-sgst
+                       igst = zicg_ta_mmlcappl-igst
+                       add_gst_interest = zicg_ta_mmlcappl-add_gst_interest
+                       debit_note = zicg_ta_mmlcappl-debit_note
+                       less_tds_10 = zicg_ta_mmlcappl-less_tds_10
+                       total_interest = zicg_ta_mmlcappl-total_interest
+                       var_lc_amt = zicg_ta_mmlcappl-var_lc_amt
+                       amt_in_word = zicg_ta_mmlcappl-amt_in_word
+                       """""""""""""""
+                       "" Added By Surya - Terms And Conditions fields
+                       var_in_lc_amt = zicg_ta_mmlcappl-var_in_lc_amt
+                       credit_avl_by = zicg_ta_mmlcappl-credit_avl_by
+                       usance_drafts = zicg_ta_mmlcappl-usance_drafts
+                       drafts_drawn = zicg_ta_mmlcappl-drafts_drawn
+                       deferred_payment = zicg_ta_mmlcappl-deferred_payment
+                       shimpent_from = zicg_ta_mmlcappl-shimpent_from
+                       shimpent_to = zicg_ta_mmlcappl-shimpent_to
+                       desc_of_goods = zicg_ta_mmlcappl-desc_of_goods
+                       addi_cond1 = zicg_ta_mmlcappl-addi_cond1
+                       addi_cond2 = zicg_ta_mmlcappl-addi_cond2
+                       charges = zicg_ta_mmlcappl-charges
+                       doc_present = zicg_ta_mmlcappl-doc_present
+                       confirm_inst = zicg_ta_mmlcappl-confirm_inst
+                       credit_to_advised = zicg_ta_mmlcappl-credit_to_advised
+                       instruc_for_bnk = zicg_ta_mmlcappl-instruc_for_bnk
+                       credit_mode = zicg_ta_mmlcappl-credit_mode
+                       """""""""
+  WHERE bukrs = zicg_ta_mmlcappl-bukrs
+  AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+  AND   gjahr = zicg_ta_mmlcappl-gjahr.
+
+  LOOP AT itab.
+    UPDATE zicg_ta_lcap_trn SET lcamt = itab-lcamt
+                              lastship = zicg_ta_lcap_trn-lastship
+                              lastnego = zicg_ta_lcap_trn-lastnego
+*                             Insert by Srikanth
+                              zterm = itab-zterm
+                              inco1 = itab-inco1
+                              shpdt = itab-shpdt
+                              expdt = itab-expdt
+                              perdt = itab-perdt
+                              perin = itab-perin
+*                             End Insert
+
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+    AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+    AND   gjahr = zicg_ta_mmlcappl-gjahr
+    AND   zeile = itab-zeile.
+
+    UPDATE zicg_ta_mmlc SET utilamnt = utilamnt - itab-olcamt
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+    AND   reqno = itab-reqno
+    AND   ebeln = itab-ebeln.
+
+    UPDATE zicg_ta_mmlc SET utilamnt = utilamnt + itab-lcamt
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+    AND   reqno = itab-reqno
+    AND   ebeln = itab-ebeln.
+  ENDLOOP.
+
+  LOOP AT itab.
+    SELECT SINGLE * FROM zicg_ta_mmlc
+    WHERE  bukrs = zicg_ta_mmlcappl-bukrs
+    AND    reqno = itab-reqno
+    AND   ebeln = itab-ebeln.
+    IF sy-subrc = 0.
+      CLEAR : mbalamt.
+      mbalamt = zicg_ta_mmlc-poval - zicg_ta_mmlc-utilamnt.
+      IF mbalamt = 0.
+        UPDATE zicg_ta_mmlc
+        SET    reqstat = 'C'
+        WHERE bukrs = zicg_ta_mmlcappl-bukrs
+        AND   reqno = itab-reqno
+        AND   ebeln = itab-ebeln.
+      ENDIF.
+    ENDIF.
+  ENDLOOP.
+
+*{   REPLACE        DKIK900720                                        1
+*\  UPDATE ZBANK_LIMIT
+*  UPDATE ZICG_TA_BANK_LT
+
+*  SET    UAMNT = UAMNT - MOUTILAMNT  "Old Utilized amount
+*  WHERE  BUKRS = ZICG_TA_MMLCAPPL-BUKRS
+*  AND    HBKID = ZICG_TA_MMLCAPPL-HBKID
+*  AND    HKTID = ZICG_TA_MMLCAPPL-HKTID
+*  AND    LTYPE = 'L'
+*  AND    VFROM <= SY-DATUM.
+
+
+*  UPDATE ZICG_TA_BANK_LT
+*  SET    UAMNT = UAMNT + ZICG_TA_MMLCAPPL-UTILAMNT
+*  WHERE  BUKRS = ZICG_TA_MMLCAPPL-BUKRS
+*  AND    HBKID = ZICG_TA_MMLCAPPL-HBKID
+*  AND    HKTID = ZICG_TA_MMLCAPPL-HKTID
+*  AND    LTYPE = 'L'
+*  AND    VFROM <= SY-DATUM.
+
+ENDFORM.                    " change_data
+*&---------------------------------------------------------------------*
+*&      Module  get_vendor  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE get_vendor INPUT.
+  SELECT SINGLE * FROM lfa1
+  WHERE  lifnr = zicg_ta_mmlcappl-lifnr.
+ENDMODULE.                 " get_vendor  INPUT
+
+
+
+*&---------------------------------------------------------------------*
+*& Module CHECK_PO_COPY_ATTACH INPUT   " this MODULE is new added
+*&---------------------------------------------------------------------*
+*MODULE check_po_copy_attach INPUT.
+*  IF zicg_ta_mmlcappl-po_copy = 'X'.
+*    PERFORM upload_typed_attachment USING 'PO'.
+*  ENDIF.
+*ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module CHECK_PI_COPY_ATTACH INPUT   " this MODULE is new added
+*&---------------------------------------------------------------------*
+*MODULE check_pi_copy_attach INPUT.
+*  IF zicg_ta_mmlcappl-pi_copy = 'X'.
+*    PERFORM upload_typed_attachment USING 'PI'.
+*  ENDIF.
+*ENDMODULE.
+
+
+
+
+
+
+*&---------------------------------------------------------------------*
+*& Form INSERT_DATA (CORRECTED - WITH ERROR HANDLING)
+*&---------------------------------------------------------------------*
+FORM insert_data.
+  DATA: lv_msg TYPE string.
+
+  PERFORM get_nextnum.
+
+  IF zicg_ta_mmlcappl-lcintnum IS INITIAL.
+    MESSAGE e999 WITH 'Failed to generate LC number'.
+    RETURN.
+  ENDIF.
+
+  PERFORM ins_data.
+ENDFORM.                " insert_data
+
+
+*&---------------------------------------------------------------------*
+*& Form GET_NEXTNUM
+*&---------------------------------------------------------------------*
+FORM get_nextnum.
+* this block is new added - #7 LC number financial year wise (BG jaisa). SNRO ZCS_LCNUM
+* (company code wise) mein har FY ka interval: 26 = 2026000001-2026999999, 27 = 2027...
+  DATA: lv_nr_range TYPE inri-nrrangenr.
+  lv_nr_range = zicg_ta_mmlcappl-gjahr+2(2).              "FY 2026 -> interval 26
+  CALL FUNCTION 'NUMBER_GET_NEXT'
+    EXPORTING
+*      nr_range_nr             = '01'                      "this line is removed - #7 ek hi series thi
+      nr_range_nr             = lv_nr_range                "this line is changed - #7 FY wise interval
+      object                  = 'ZCS_LCNUM'
+      subobject               = zicg_ta_mmlcappl-bukrs
+    IMPORTING
+      number                  = zicg_ta_mmlcappl-lcintnum
+    EXCEPTIONS
+      interval_not_found      = 1
+      number_range_not_intern = 2
+      object_not_found        = 3
+      quantity_is_0           = 4
+      quantity_is_not_1       = 5
+      interval_overflow       = 6
+      buffer_overflow         = 7
+      OTHERS                  = 8.
+
+  IF sy-subrc = 1.                                          "this block is new added - #7 interval nahi bana to saaf message
+    MESSAGE e999 WITH 'LC number range' lv_nr_range 'not maintained in SNRO ZCS_LCNUM for FY' zicg_ta_mmlcappl-gjahr.
+  ELSEIF sy-subrc NE 0.                                     "this line is changed - was IF sy-subrc NE 0
+    MESSAGE e999 WITH 'Number range error:' sy-subrc.
+  ENDIF.
+ENDFORM.                 " get_nextnum
+
+*&---------------------------------------------------------------------*
+*& Form INS_DATA (CORRECTED - NO ERZET)
+*&---------------------------------------------------------------------*
+FORM ins_data.
+
+  "Set initial values before INSERT
+  zicg_ta_mmlcappl-lcintdt = sy-datum.
+  zicg_ta_mmlcappl-lc_status = c_under_pro.  "Set to Under Process (00)
+  zicg_ta_mmlcappl-status = 'X'.              "Set to Active
+  zicg_ta_mmlcappl-ernam = sy-uname.
+
+**  "INSERT main LC record
+**  INSERT zicg_ta_mmlcappl.
+
+  """"""""""" Insert Vendor Bank Details if provided
+
+***********************************************************
+
+  "INSERT main LC record
+  INSERT zicg_ta_mmlcappl.
+
+
+  IF sy-subrc NE 0.
+    MESSAGE e999 WITH 'Error inserting LC record' sy-subrc.
+    RETURN.
+  ENDIF.
+
+**  "*""""""""""" Insert Vendor Bank Details if provided
+**  IF zicg_ven_bnk_dtl-account_no IS NOT INITIAL
+**     AND zicg_ven_bnk_dtl-branch IS NOT INITIAL.
+**
+**    CLEAR gs_bank.
+**    MOVE-CORRESPONDING zicg_ven_bnk_dtl TO gs_bank.
+**    gs_bank-lcintnum = zicg_ta_mmlcappl-lcintnum.
+**
+**    INSERT zicg_ven_bnk_dtl FROM gs_bank.
+**  ENDIF.
+
+  "*""""""""""" Insert Line Items if any
+  IF sy-subrc = 0 AND itab[] IS NOT INITIAL.
+    zicg_ta_lcap_trn-bukrs = zicg_ta_mmlcappl-bukrs.
+    zicg_ta_lcap_trn-lcintnum = zicg_ta_mmlcappl-lcintnum.
+    zicg_ta_lcap_trn-gjahr = zicg_ta_mmlcappl-gjahr.
+
+    LOOP AT itab.
+      zicg_ta_lcap_trn-ebeln = itab-ebeln.
+      zicg_ta_lcap_trn-zeile = itab-zeile.
+      zicg_ta_lcap_trn-aedat = itab-aedat.
+      zicg_ta_lcap_trn-poval = itab-poval.
+      zicg_ta_lcap_trn-lcamt = itab-lcamt.
+      zicg_ta_lcap_trn-zterm = itab-zterm.
+      zicg_ta_lcap_trn-inco1 = itab-inco1.
+      zicg_ta_lcap_trn-shpdt = itab-shpdt.
+      zicg_ta_lcap_trn-expdt = itab-expdt.
+      zicg_ta_lcap_trn-perin = itab-perin.
+      zicg_ta_lcap_trn-perdt = itab-perdt.
+      zicg_ta_mmlcappl-po_balance = itab-po_balance.
+*      zicg_ta_lcap_trn-po_balance = itab-po_balance.
+
+
+      INSERT zicg_ta_lcap_trn.
+
+      IF sy-subrc NE 0.
+        MESSAGE w999 WITH 'Warning: Error inserting line item' itab-zeile.
+      ENDIF.
+      "" PO balance calculation " Surya
+      zicg_ta_mmlcappl-po_balance = zicg_ta_mmlcappl-po_balance + itab-po_balance.
+
+    ENDLOOP.
+    " Update po Balance " Surya
+    UPDATE zicg_ta_mmlcappl SET po_balance = zicg_ta_mmlcappl-po_balance
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+    AND   lcintnum = zicg_ta_mmlcappl-lcintnum
+    AND   gjahr = zicg_ta_mmlcappl-gjahr.
+  ENDIF.
+
+ENDFORM.                    " ins_data
+
+FORM f_message_append  TABLES
+               p_i_message_tab TYPE esp1_message_tab_type
+                                  "Insert correct name for <...>
+                       USING    VALUE(p_0226)
+                                VALUE(p_0227)
+                                VALUE(p_0228)
+                                p_v_text.
+
+  DATA : st_message_tab LIKE p_i_message_tab.
+
+  MOVE : p_0226 TO st_message_tab-msgid,
+         p_0227 TO st_message_tab-msgty,
+         p_0228 TO st_message_tab-msgno,
+         p_v_text TO st_message_tab-msgv1.
+
+  APPEND st_message_tab TO p_i_message_tab.
+
+ENDFORM.                    " f_message_append
+
+
+*Messages
+*----------------------------------------------------------
+*036
+*039
+*
+* Message class: ZICG_APLC
+*038   Error occured! Rolling back the transaction
+*042   Data Successfully Modified !!!
+*
+* Message class: SY
+*002   &
+*
+* Message class: YCH
+*002
+*&---------------------------------------------------------------------*
+*&      Module  USER_COMMAND_0105  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE user_command_0105 INPUT.
+
+  CASE sy-ucomm.
+    WHEN 'T46A'.                                              "this block is new added
+      PERFORM edit_lc_long_text USING 'Z46A' '46A Documents Required'.
+    WHEN 'T47A'.                                              "this block is new added
+      PERFORM edit_lc_long_text USING 'Z47A' '47A Additional Conditions'.
+    WHEN 'SUBMIT'.                          "this line is new added - confirm and return to screen 100 with entered values retained
+      gv_105_ok = 'X'.                      "this line is new added - changes rakhne hain
+      SET SCREEN 0.
+      LEAVE SCREEN.
+    WHEN 'BACK' OR 'EXIT' OR 'CANC'.
+      SET SCREEN 0.
+      LEAVE SCREEN.
+  ENDCASE.
+ENDMODULE.
+
+
+*&---------------------------------------------------------------------*
+*& Include ZICG_LC_PAI_0107
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Module EXIT_MODULE INPUT
+*&---------------------------------------------------------------------*
+MODULE exit_module INPUT.
+  PERFORM reset_0107.
+  SET SCREEN 0.
+  LEAVE SCREEN.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module USER_COMMAND_0107 INPUT
+*&---------------------------------------------------------------------*
+MODULE user_command_0107 INPUT.
+  CASE ok_0107.
+    WHEN 'SEARCH'.
+      IF cl_alv IS NOT INITIAL.
+        CALL METHOD cl_alv->free.
+        CLEAR cl_alv.
+      ENDIF.
+      IF cl_cont_alv IS NOT INITIAL.
+        CALL METHOD cl_cont_alv->free.
+        CLEAR cl_cont_alv.
+      ENDIF.
+      CLEAR it_lc_rep.
+    WHEN 'RESET'.
+      PERFORM reset_0107.
+    WHEN 'CREAREF'.                                        "this block is new added
+      PERFORM get_user_release_level.
+           IF gv_cur_lvl NE c_ops_lvl.
+        MESSAGE 'You are not authorized to create LC — only approval allowed' TYPE 'E'.
+        RETURN.
+      ENDIF.
+      PERFORM create_lc_with_reference.
+      CLEAR ok_0107.                     "this line is new added - back_to_list LEAVE karta hai, neeche wala CLEAR nahi chalega
+      PERFORM back_to_list_0107.         "this line is new added - screen 100 se lautne par LC 216 jaise filter bhare na rahein
+
+    WHEN 'CREATELC' OR 'CREATE'.
+      PERFORM get_user_release_level.
+        IF gv_cur_lvl NE c_ops_lvl.
+        MESSAGE 'You are not authorized to create LC — only approval allowed' TYPE 'E'.
+        RETURN.
+      ENDIF.
+      PERFORM reset_0107.
+      gv_lc_mode = c_new.
+      PERFORM long_text USING 'ZLC'.
+      PERFORM get_release_level_lc.
+      PERFORM curr_release_level_lc.
+*      PERFORM other_release_level_lc. "this line is removed
+      PERFORM delete_lc_draft_texts.     "this line is new added - is user ka purana chhoda hua 46A/47A draft naye LC mein na aaye
+      CALL SCREEN 100.
+      CLEAR ok_0107.                     "this line is new added - back_to_list LEAVE karta hai, neeche wala CLEAR nahi chalega
+      PERFORM back_to_list_0107.         "this line is new added - SAVE/SEND ke baad list ke filter (LC no, PO, Site) saaf, ALV fresh
+    WHEN '3' OR 'CANCEL' OR 'BACK' OR 'EXIT'.
+      LEAVE TO SCREEN 0.
+    WHEN OTHERS.
+  ENDCASE.
+  CLEAR ok_0107.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module LC_HOUSE_BANK_F4_HELP INPUT
+*&---------------------------------------------------------------------*
+MODULE lc_house_bank_f4_help INPUT.
+  PERFORM get_house_bank_data.
+  IF sy-dynnr = '0107'.                  "this line is new added - list screen par F4 popup khulta hi nahi tha
+    PERFORM f4_house_bank_0107.          "this line is new added
+  ENDIF.                                 "this line is new added
+ENDMODULE.
+
+
+
+MODULE user_command_0202 INPUT.
+  CHECK ok_0202 IS NOT INITIAL.
+  CLEAR ok_0202.                          "this line is new added - agli baar popup khulte hi band na ho
+  LEAVE TO SCREEN 0.
+ENDMODULE.
+
+MODULE tbl_rel_hist_user_command INPUT.
+  ok_code = sy-ucomm.
+  PERFORM user_ok_tc USING    'TBL_REL_HIST'
+                              'IT_REL_HIST'
+                              ' '
+                     CHANGING ok_code.
+  sy-ucomm = ok_code.
+ENDMODULE.
+
+
+
+
+*&---------------------------------------------------------------------*
+*& Module TEXT_CONTROL_CHANGE INPUT
+*&---------------------------------------------------------------------*
+MODULE text_control_change INPUT.
+  IF editor IS NOT BOUND.
+    EXIT.
+  ENDIF.
+
+  DATA: lt_text_table TYPE text_table_type,
+        text_change   TYPE i,
+        text_length   TYPE i.
+
+  CALL METHOD editor->get_text_as_stream
+    IMPORTING
+      text                   = lt_text_table
+      is_modified            = text_change
+    EXCEPTIONS
+      error_dp               = 1
+      error_cntl_call_method = 2
+      OTHERS                 = 3.
+
+  IF text_change <> 0.
+    gv_lc_chage_ind = 'X'.
+    text_change_flg = text_change.
+
+    CALL FUNCTION 'CONVERT_STREAM_TO_ITF_TEXT'
+      TABLES
+        text_stream = lt_text_table
+        itf_text    = tlinetab.
+
+    DELETE tlinetab WHERE tdline IS INITIAL.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module TREE_CONTROL_CHANGE INPUT
+*&---------------------------------------------------------------------*
+MODULE tree_control_change INPUT.
+  DATA: lv_itemname TYPE tv_itmname.
+
+  CALL METHOD cl_gui_cfw=>dispatch.
+
+  CALL METHOD gv_tree->get_selected_node
+    IMPORTING
+      node_key                   = g_node_key
+    EXCEPTIONS
+      failed                     = 1
+      single_node_selection_only = 2
+      cntl_system_error          = 3
+      OTHERS                     = 4.
+  CALL METHOD cl_gui_cfw=>flush
+    EXCEPTIONS
+      cntl_system_error = 1
+      cntl_error        = 2
+      OTHERS            = 3.
+
+  IF g_node_key IS INITIAL.
+    CALL METHOD gv_tree->get_selected_item
+      IMPORTING
+        node_key          = g_node_key
+        item_name         = lv_itemname
+      EXCEPTIONS
+        failed            = 1
+        cntl_system_error = 2
+        no_item_selection = 3
+        OTHERS            = 4.
+    CALL METHOD cl_gui_cfw=>flush
+      EXCEPTIONS
+        cntl_system_error = 1
+        cntl_error        = 2
+        OTHERS            = 3.
+  ENDIF.
+
+  IF g_node_key NE space AND g_node_key_old NE space.
+    IF text_change_flg <> 0.
+      PERFORM change_tree_node USING g_node_key_old.
+    ENDIF.
+    IF g_node_key NE g_node_key_old.
+      g_node_key_old = g_node_key.
+    ENDIF.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module EXIT_MODULE_901 INPUT
+*&---------------------------------------------------------------------*
+MODULE exit_module_901 INPUT.
+  CHECK ok_0901 EQ 'BACK'.
+  PERFORM reset_0901.
+  LEAVE TO SCREEN 0.
+ENDMODULE.
+
+
+
+*&---------------------------------------------------------------------*
+*& Module EXIT_MODULE_902 INPUT
+*&---------------------------------------------------------------------*
+MODULE exit_module_902 INPUT.
+  LEAVE TO SCREEN 0.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module USER_COMMAND_0902 INPUT
+*&---------------------------------------------------------------------*
+MODULE user_command_0902 INPUT.
+  CASE ok_0902.
+    WHEN 'NEWIMG'.
+      PERFORM new_lc_attachment.
+      gv_lc_chage_ind = 'X'.
+    WHEN 'DELIMG'.
+      PERFORM delete_lc_attachment.
+      gv_lc_chage_ind = 'X'.
+    WHEN 'DISP'.
+      PERFORM display_lc_document.
+    WHEN '3' OR 'CANCEL' OR 'BACK' OR 'EXIT'.
+      LEAVE TO SCREEN 0.
+  ENDCASE.
+  CLEAR ok_0902.                          "this line is new added - warna Enter / scroll par last action (upload / delete) dobara chalta tha
+ENDMODULE.
+
+MODULE tbl_att_mark INPUT.
+  DATA: g_tbl_att_wa2 LIKE LINE OF it_attach.
+  IF tbl_att-line_sel_mode = 1
+  AND wa_attach-sel = 'X'.
+    LOOP AT it_attach INTO g_tbl_att_wa2
+      WHERE sel = 'X'.
+      g_tbl_att_wa2-sel = ''.
+      MODIFY it_attach
+        FROM g_tbl_att_wa2
+        TRANSPORTING sel.
+    ENDLOOP.
+  ENDIF.
+  MODIFY it_attach
+    FROM wa_attach
+    INDEX tbl_att-current_line
+    TRANSPORTING sel.
+ENDMODULE.
+
+MODULE tbl_att_user_command INPUT.
+*  ok_code = sy-ucomm.
+  ok_code = ok_0902.
+  PERFORM user_ok_tc USING    'TBL_ATT'
+                              'IT_ATTACH'
+                              'SEL'
+                     CHANGING ok_code.
+  ok_0902 = ok_code.
+  sy-ucomm = ok_code.
+ENDMODULE.
+
+
+
+MODULE get_expiry_date INPUT.
+* this block is changed - 31D screen 100 par output-only hai (user badal
+* nahi sakta), isliye 44C jab bhi badle 31D = 44C + 21 dobara banao.
+* Pehle sirf khaali hone par banta tha - 44C badalne par 31D purana rehta tha.
+  IF zicg_ta_lcap_trn-lastship IS NOT INITIAL.
+    zicg_ta_mmlcappl-expdate =
+      zicg_ta_lcap_trn-lastship + 21.
+  ENDIF.
+
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& this block is new added - #21 46A/47A popup (screen 0903)
+*&---------------------------------------------------------------------*
+MODULE user_command_0903 INPUT.
+  gv_uc_0903 = ok_0903.
+  CLEAR ok_0903.
+  CASE gv_uc_0903.
+    WHEN 'LTSAVE'.
+      CHECK gv_ltxt_ro IS INITIAL.
+      CALL METHOD go_ltxt_edit->get_textstream               "this line is changed - #21 poora text string mein
+        IMPORTING
+          text   = gv_ltxt_str
+        EXCEPTIONS
+          OTHERS = 1.
+      CALL METHOD cl_gui_cfw=>flush.
+      gv_ltxt_save = 'X'.
+      PERFORM free_ltxt_0903.
+      LEAVE TO SCREEN 0.
+    WHEN 'LTCANC'.
+      CLEAR gv_ltxt_save.
+      PERFORM free_ltxt_0903.
+      LEAVE TO SCREEN 0.
+  ENDCASE.
+ENDMODULE.
+
+FORM free_ltxt_0903.
+  IF go_ltxt_edit IS BOUND.
+    CALL METHOD go_ltxt_edit->free
+      EXCEPTIONS
+        OTHERS = 1.
+  ENDIF.
+  IF go_ltxt_cont IS BOUND.
+    CALL METHOD go_ltxt_cont->free
+      EXCEPTIONS
+        OTHERS = 1.
+  ENDIF.
+  FREE: go_ltxt_edit, go_ltxt_cont.
+ENDFORM.
+* end of new block

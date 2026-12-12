@@ -1,0 +1,159 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PBO_102
+*&---------------------------------------------------------------------*
+
+
+*&---------------------------------------------------------------------*
+*&      Module  init_102  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+"NEW:
+module init_102 output.
+  if mcode = 'DISP' OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).   "this line is changed
+    loop at screen.
+      screen-input = 0.
+      modify screen.
+    endloop.
+  endif.
+
+* this block is new added - SGST hamesha CGST jitna (system khud bharta hai), isliye read-only
+  loop at screen.
+    if screen-name = 'ZICG_TA_MMLCAPPL-SGST'.
+      screen-input = 0.
+      modify screen.
+    endif.
+  endloop.
+
+  if ZICG_TA_LCAP_TRN-lctype = 'S'.
+    loop at screen.
+      if screen-group2 = 'F1'.
+        screen-input = 0.
+        screen-invisible = 1.
+        modify screen.
+      endif.
+    endloop.
+  elseif ZICG_TA_LCAP_TRN-lctype = 'U' and
+         ZICG_TA_LCAP_TRN-waers = 'INR'.
+    loop at screen.
+      if screen-group1 = 'D2'.
+        screen-input = 0.
+        screen-invisible = 1.
+        modify screen.
+      endif.
+    endloop.
+  endif.
+  if ZICG_TA_LCAP_TRN-waers <> 'INR' and ZICG_TA_LCAP_TRN-lctype = 'U'.
+    loop at screen.
+      if screen-group1 = 'D1'.
+        screen-input = 0.
+        screen-invisible = 1.
+        modify screen.
+      endif.
+    endloop.
+  endif.
+
+  if ZICG_TA_MMLCAPPL-lcbnkamt > 0.
+    mlcbnkamt = ZICG_TA_MMLCAPPL-lcbnkamt.
+  endif.
+* this block is removed - Amount of Material ab sirf CALC_LC_AMOUNT (PO total) se aata hai
+** NAYA CODE — PO total (LCBNKAMT) ko Amount of Material field mein flow karo
+*  if ZICG_TA_MMLCAPPL-amt_of_material is initial.
+*    ZICG_TA_MMLCAPPL-amt_of_material = ZICG_TA_MMLCAPPL-lcbnkamt.
+*  endif.
+
+* this line is new added - tab khulte hi TDS 0.1% default dikhe
+  IF NOT ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).
+    PERFORM set_default_tds.
+  ENDIF.
+
+*  * this block is new added - Foreign LC: saare fields dikhenge, lekin
+* sirf Amount of Material / Other Charges / Amount of LC / Amount in Word
+* editable; baaki sab grey
+  IF zicg_ta_mmlcappl-lc_category = 'FRGN'.
+    LOOP AT SCREEN.
+      IF ( screen-name CP 'ZICG_TA_MMLCAPPL-*' OR screen-name CP 'ZICG_TA_LCAP_TRN-*' )
+         AND screen-name NE 'ZICG_TA_MMLCAPPL-AMT_OF_MATERIAL'
+         AND screen-name NE 'ZICG_TA_MMLCAPPL-OTHCHRG'
+         AND screen-name NE 'ZICG_TA_MMLCAPPL-AMT_OF_LC'
+         AND screen-name NE 'ZICG_TA_MMLCAPPL-AMT_IN_WORD'.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ELSE.
+
+*   Domestic LC - Other Charges for FLC grey (sirf Foreign ke liye hai)
+*    LOOP AT SCREEN.
+*      IF screen-name = 'ZICG_TA_MMLCAPPL-OTHCHRG'.
+*        screen-input = 0.
+*        MODIFY SCREEN.
+*      ENDIF.
+*    ENDLOOP.
+*   this block is changed - Domestic mein Other Charges (label + field) hide. SE51 Group1 = 'FLC'
+    LOOP AT SCREEN.
+      IF screen-group1 = 'FLC'.
+        screen-input     = 0.
+        screen-invisible = 1.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+* this block is new added - Amount of LC / Amount in word calculated
+* fields hain, required nahi hone chahiye. Warna koi bhi input badalne
+* par required-check PAI ko rok deta hai aur calculation nahi chalti
+  LOOP AT SCREEN.
+    IF screen-name = 'ZICG_TA_MMLCAPPL-AMT_OF_LC'
+    OR screen-name = 'ZICG_TA_MMLCAPPL-AMT_IN_WORD'.
+      screen-required = 0.
+      MODIFY SCREEN.
+    ENDIF.
+  ENDLOOP.
+* this block is new added - Amount of Material hamesha read-only (Domestic + Foreign).
+* Badalna ho to tab 101 par PO ka LC Amount badlo.
+*  LOOP AT SCREEN.
+*    IF screen-name = 'ZICG_TA_MMLCAPPL-AMT_OF_MATERIAL'.
+*      screen-input    = 0.
+*      screen-required = 0.
+*      MODIFY SCREEN.
+*    ENDIF.
+*  ENDLOOP.
+*  * this block is changed - read-only: Amount of Material + LC Bank Value.
+* Hide: Max.BOE (39B) + 39A/B Variation, bank khud bharta hai (SE51 Group1 = 'HID')
+  LOOP AT SCREEN.
+    IF screen-name = 'ZICG_TA_MMLCAPPL-AMT_OF_MATERIAL'
+    OR screen-name = 'ZICG_TA_MMLCAPPL-LCBNKAMT'.
+      screen-input    = 0.
+      screen-required = 0.
+      MODIFY SCREEN.
+    ENDIF.
+    IF screen-group1 = 'HID'.
+      screen-input     = 0.
+      screen-invisible = 1.
+      MODIFY SCREEN.
+    ENDIF.
+  ENDLOOP.
+*  * this block is new added - Enter ke baad cursor usi field par wapas,
+* warna screen upar LC Category par chali jaati thi
+  IF gv_cursor_102 IS NOT INITIAL.
+    SET CURSOR FIELD gv_cursor_102.
+    CLEAR gv_cursor_102.
+  ENDIF.
+* this block is new added - 39A Variation (domain: NA / APL) Applicable nahi
+* hai to Tolerance grey. Dropdown values domain se aati hain (SE51 Listbox).
+  IF zicg_ta_mmlcappl-var_lc_amt NE 'APL'.
+    LOOP AT SCREEN.
+      IF screen-name = 'ZICG_TA_LCAP_TRN-TOLERANCE'.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+* end of new block
+
+** this block is new added - CGST / IGST dropdown, values GST master ZLC_GST_RATE se
+*  PERFORM set_gst_dropdown USING 'CGST' 'ZICG_TA_MMLCAPPL-CGST'.
+*  PERFORM set_gst_dropdown USING 'IGST' 'ZICG_TA_MMLCAPPL-IGST'.
+  PERFORM set_listbox_no_blank.                    "this line is new added - #2 dropdown mein blank line nahi
+endmodule.                 " init_102  OUTPUT

@@ -1,0 +1,581 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_TOP
+*&---------------------------------------------------------------------*
+TABLES : lfa1, zicg_ta_mmlcappl, zicg_ta_lcap_trn, t012k, t012, bnka, ekpo, ekko.
+TABLES : zicg_ven_bnk_dtl.
+TABLES : zlc_rel_lvl, zlc_rel_strg, zlc_rel_hist.
+
+CONTROLS : tc TYPE TABLEVIEW USING SCREEN 101,
+           ts TYPE TABSTRIP.
+TYPE-POOLS : esp1, slis.
+
+*&---------------------------------------------------------------------*
+*& EVENT CLASS FOR ALV SCREEN 107 (MUST BE FIRST)
+*&---------------------------------------------------------------------*
+CLASS event_class DEFINITION.
+  PUBLIC SECTION.
+    METHODS:
+    handle_double_click_0107
+      FOR EVENT double_click OF cl_gui_alv_grid IMPORTING e_row e_column,
+    handle_hotspot_click_0107
+      FOR EVENT hotspot_click OF cl_gui_alv_grid IMPORTING e_row_id e_column_id.
+ENDCLASS.
+DATA: gv_sel_row TYPE lvc_s_row,     "this line is new added - ALV mein click hui row
+      gv_sel_col TYPE lvc_s_col.     "this line is new added
+CLASS event_class IMPLEMENTATION.
+   METHOD handle_double_click_0107.
+    CHECK e_row-index GT 0.                                       "this line is new added - header/total row par click ignore
+    TRY .
+        PERFORM get_allocation_record_lc USING e_row-index e_column-fieldname.   "this line is changed - plain index + fieldname (BG jaisa)
+      CATCH cx_sy_authorization_error.
+    ENDTRY.
+    PERFORM back_to_list_0107.                                    "this line is new added - wapas aane par list + grid fresh
+  ENDMETHOD.
+  METHOD handle_hotspot_click_0107.
+    CHECK e_row_id-index GT 0.                                    "this line is new added - header/total row par click ignore
+    TRY .
+        PERFORM get_allocation_record_lc USING e_row_id-index e_column_id-fieldname.   "this line is changed - plain index + fieldname (BG jaisa)
+      CATCH cx_sy_authorization_error.
+    ENDTRY.
+    PERFORM back_to_list_0107.                                    "this line is new added - wapas aane par list + grid fresh
+  ENDMETHOD.
+ENDCLASS.
+
+*&---------------------------------------------------------------------*
+*& LC TABLE CONTROL DATA
+*&---------------------------------------------------------------------*
+DATA : BEGIN OF itab OCCURS 0,
+         sele(1),
+         zeile      LIKE zicg_ta_lcap_trn-zeile,
+         ebeln      LIKE zicg_ta_lcap_trn-ebeln,
+         aedat      LIKE zicg_ta_lcap_trn-aedat,
+         poval      LIKE zicg_ta_lcap_trn-poval,
+         tolerance  LIKE zicg_ta_lcap_trn-tolerance,
+         lcamt      LIKE zicg_ta_lcap_trn-lcamt,
+         reqno      LIKE zicg_ta_lcap_trn-reqno,
+         olcamt     LIKE zicg_ta_lcap_trn-lcamt,
+         zterm      LIKE zicg_ta_lcap_trn-zterm,
+         inco1      LIKE zicg_ta_lcap_trn-inco1,
+         shpdt      LIKE zicg_ta_lcap_trn-shpdt,
+         expdt      LIKE zicg_ta_lcap_trn-expdt,
+         perin      LIKE zicg_ta_lcap_trn-perin,
+         perdt      LIKE zicg_ta_lcap_trn-perdt,
+         po_balance LIKE ZICG_TA_MMLCAPPL-po_balance,
+       END OF itab.
+
+DATA : i_message_tab TYPE esp1_message_tab_type.
+
+*&---------------------------------------------------------------------*
+*& GENERAL CONTROL & MESSAGE VARIABLES
+*&---------------------------------------------------------------------*
+DATA : init            TYPE i VALUE 0,
+       ok_code         LIKE sy-ucomm,
+       save_ok         LIKE sy-ucomm,
+       pressed_tab     LIKE sy-ucomm VALUE 'TAB1',
+       number          TYPE sy-dynnr,
+       mans(1),
+       lin             TYPE i,
+       mzeile          LIKE zicg_ta_mmlc_trn-ebelp,
+       mcode           LIKE sy-ucomm,
+       mtotcharg       LIKE zicg_ta_lcap_trn-poval,
+       mlcamt          LIKE zicg_ta_lcap_trn-poval,
+       mlcbnkamt       LIKE zicg_ta_lcap_trn-poval,
+       mtolamt         LIKE zicg_ta_lcap_trn-poval,
+       flag            TYPE i,
+       mtotval         LIKE zicg_ta_lcap_trn-poval,
+       mbalamt         LIKE zicg_ta_lcap_trn-poval,
+       moutilamnt      LIKE zicg_ta_lcap_trn-poval,
+       mwert           LIKE zicg_ta_lcap_trn-poval,
+       indic           TYPE i VALUE 0,
+       mflgset         TYPE i VALUE 0,
+       ok_0107         TYPE sy-ucomm,
+       lv_cur_von_line TYPE i.
+
+*&---------------------------------------------------------------------*
+*& LC AMOUNT TABLE
+*&---------------------------------------------------------------------*
+DATA : BEGIN OF t_lcamt OCCURS 0,
+         zeile LIKE zicg_ta_lcap_trn-zeile,
+         lcamt LIKE zicg_ta_lcap_trn-lcamt,
+       END OF t_lcamt.
+
+*&---------------------------------------------------------------------*
+*& EXCLUSION & LINE ITEM TABLE
+*&---------------------------------------------------------------------*
+DATA : BEGIN OF excl_pf OCCURS 0,
+         fcode LIKE sy-ucomm,
+       END OF excl_pf,
+       BEGIN OF t_zeile OCCURS 0,
+         zeile LIKE mseg-zeile,
+       END OF t_zeile,
+       BEGIN OF fcode OCCURS 0,
+         fcode LIKE sy-ucomm,
+       END OF fcode.
+
+*&---------------------------------------------------------------------*
+*& VENDOR BANK DETAILS
+*&---------------------------------------------------------------------*
+DATA : zaccount_no     TYPE zaccount_no,
+       zbank_name      TYPE zbank_name,
+       zifsc_code      TYPE zifsc_code,
+       zswift_code     TYPE zswift_code,
+       zbranch         TYPE zbranch,
+       zcontact_person TYPE zcontact_person,
+       zcontact_number TYPE zcontact_number,
+       zemail_id       TYPE zemail_id,
+       gs_bank         TYPE zicg_ven_bnk_dtl,
+       g_field         TYPE char30,
+       g_line          TYPE sy-tabix,
+       g_total         LIKE zicg_ta_lcap_trn-lcamt,
+       bapi_exc_rate   TYPE bapi1093_0,
+       bapi_return     TYPE bapiret1,
+       loc_waers       TYPE waers VALUE 'INR'.
+*&---------------------------------------------------------------------*
+*& LC BANK LIMIT (LIVE RECOMPUTE) - this line is new added
+*&---------------------------------------------------------------------*
+DATA: gv_lc_limit_amt TYPE wertv8,
+      gv_lc_util_amt  TYPE wertv8,
+*      gv_lc_rem_limit TYPE wertv8,
+      gv_lc_rem_limit TYPE p LENGTH 8 DECIMALS 2,
+      gv_lc_limit_found TYPE c.            "this line is new added - 'X' = bank limit master mila
+
+*&---------------------------------------------------------------------*
+*& TDS 0.1% DEFAULT - USER OVERRIDE CONTROL          "this block is new added
+*&---------------------------------------------------------------------*
+DATA: gv_tds_init   TYPE c,                              "this line is new added - is LC ke liye flags set ho chuke
+      gv_tds_manual TYPE c,                              "this line is new added - 'X' = user ne khud value di, auto band
+      gv_tds_auto   TYPE zicg_ta_mmlcappl-less_tds.      "this line is new added - system ne last jo auto value daali
+
+
+*&---------------------------------------------------------------------*
+*& LC WORKFLOW - CONSTANTS
+*&---------------------------------------------------------------------*
+CONSTANTS:
+  c_new           TYPE char1 VALUE 'N',
+  c_change        TYPE char1 VALUE 'C',
+  c_display       TYPE char1 VALUE 'D',
+  c_normal        TYPE char20 VALUE 'NORMAL',
+  c_amend         TYPE char20 VALUE 'AMEND',
+  c_compl         TYPE char20 VALUE 'COMPLETE',
+  c_under_pro     TYPE numc2 VALUE '00',
+  c_pend_appr     TYPE numc2 VALUE '01',
+  c_pend_apli     TYPE numc2 VALUE '02',
+  c_applied       TYPE numc2 VALUE '03',
+  c_live          TYPE numc2 VALUE '99',
+  c_reject        TYPE numc2 VALUE '98',
+  c_complete      TYPE numc2 VALUE '97',
+  c_fin_lvl       TYPE numc2 VALUE '99',
+  c_fin_lvl_name  TYPE char30 VALUE 'Finance Dept.',
+  c_fin_lvl_const TYPE numc2 VALUE '99',
+  c_ops_lvl       TYPE numc2 VALUE '01',
+  c_fin_chk_lvl   TYPE numc2 VALUE '95',          "this line is new added - Finance Checker level
+  c_aud_lvl       TYPE numc2 VALUE '97',          "this line is new added - Auditor level (95 ke baad, BG jaisa)
+  c_amd_cancel    TYPE numc2 VALUE '96',          "this line is new added - ZLC_REL_HIST: Amendment Cancelled
+  c_draft_cancel  TYPE numc2 VALUE '85',          "this line is new added - ZLC_REL_HIST: Draft LC Cancelled (release level 95 se alag)
+  c_minus         TYPE i VALUE -1.
+DATA: gv_lock_lc TYPE zicg_ta_mmlcappl-lcintnum,   "this line is new added - LC lock (BG jaisa)
+      gv_lc_role TYPE string.                     "this line is new added - title mein user ka role
+
+*&---------------------------------------------------------------------*
+*& LC WORKFLOW - DATA DECLARATIONS (MODE & CONTROL)
+*&---------------------------------------------------------------------*
+DATA: gv_mode            TYPE char1,
+      gv_lc_mode         TYPE char1,
+      gv_lc_alloc_type   TYPE char20,
+      gv_cur_lvl         TYPE numc2,
+      gv_prv_lvl         TYPE numc2,
+      gv_nxt_lvl         TYPE numc2,
+      gv_min_lvl         TYPE numc2,
+      gv_lcuv_done       TYPE c,                         "this line is new added - ZLC_USR_VERT ek baar padha
+      gv_lcuv_lvl        TYPE numc2,                     "this line is new added - user ka level (ZLC_USR_VERT)
+      gv_lcuv_allb       TYPE c,                         "this line is new added - X = saare Company Codes
+      gv_lcuv_allv       TYPE c,                         "this line is new added - X = saare Verticals
+      gr_lcuv_bukrs      TYPE RANGE OF bukrs,            "this line is new added - user ke Company Codes
+      gr_lcuv_vert       TYPE RANGE OF zlc_usr_vert-zzvertical,   "this line is new added - user ke Verticals
+      gv_max_lvl         TYPE numc2,
+      gv_cur_ind         TYPE i,
+      gv_prv_ind         TYPE i,
+      gv_nxt_ind         TYPE i,
+      gv_lc_alloc_status TYPE numc2,
+      gv_lc_chage_ind    TYPE c,
+      gv_process         TYPE string,
+      gv_tdname          TYPE string.
+
+*&---------------------------------------------------------------------*
+*& LC WORKFLOW - SELECTION & MASTER DATA
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_lc_rep.
+         INCLUDE STRUCTURE zicg_ta_mmlcappl.
+TYPES:   name1        TYPE lfa1-name1,      "Supplier Name
+         hbk_name     TYPE t012t-text1,     "House Bank Name
+                 lc_status_txt TYPE char30,         "this line is new added - readable LC status
+         lc_process    TYPE char15,         "this line is new added - New LC / Amendment / Closure / Rejected
+                bank_status   TYPE char12,         "this line is new added - Not Issued / Applied / Live / Closed
+         po_value      TYPE ekpo-netwr,     "this line is new added - PO value
+         po_bal_cur    TYPE ekpo-netwr,     "this line is new added - PO Balance (Current), live - tab 101 jaisa
+       END OF ty_lc_rep.
+
+DATA: it_lc_rep      TYPE TABLE OF ty_lc_rep,
+      wa_lc_rep      TYPE ty_lc_rep,
+      wa_lc_sel      TYPE zicg_ta_mmlcappl,
+      gv_lcnum_to    TYPE zicg_ta_mmlcappl-lcintnum,   "this line is new added - screen 107 LC Number To (range filter)
+      wa_lc_db       TYPE zicg_ta_mmlcappl,
+      it_lc_rel_lvl  TYPE TABLE OF zlc_rel_lvl,
+      wa_lc_rel_lvl  TYPE zlc_rel_lvl,
+      it_lc_rel_hist TYPE TABLE OF zlc_rel_hist,
+      wa_lc_rel_hist TYPE zlc_rel_hist.
+*      it_rel_hist       TYPE TABLE OF zlc_rel_hist,
+*      wa_rel_hist       TYPE zlc_rel_hist.
+
+*&---------------------------------------------------------------------*
+*& LC WORKFLOW - RANGES FOR AUTHORIZATION
+*&---------------------------------------------------------------------*
+DATA: r_bukrs   TYPE RANGE OF bukrs,
+      r_gsber   TYPE RANGE OF gsber,
+      r_bupla   TYPE RANGE OF bupla,
+      r_rel_seq TYPE RANGE OF numc2.
+
+*&---------------------------------------------------------------------*
+*& ALV RELATED
+*&---------------------------------------------------------------------*
+DATA: it_fieldcat     TYPE lvc_t_fcat,
+      wa_fieldcat     TYPE lvc_s_fcat,
+      wa_sort         TYPE lvc_s_sort,
+      it_sort         TYPE lvc_t_sort,
+      g_layout        TYPE lvc_s_layo,
+      g_col_pos       TYPE i,
+      cl_cont_alv     TYPE REF TO cl_gui_custom_container,
+      cl_alv          TYPE REF TO cl_gui_alv_grid,
+      event_receiver1 TYPE REF TO event_class.
+*&--------------------------------------------------*&---------------------------------------------------------------------*
+*& GOS (GENERIC OBJECT SERVICES) - LC ATTACHMENTS
+*&---------------------------------------------------------------------*
+DATA: go_gos_manager TYPE REF TO cl_gos_manager,
+      gs_gos_key     TYPE borident,
+      gv_gos_lcno    TYPE zicg_ta_mmlcappl-lcintnum.
+*&---------------------------------------------------------------------*
+*& HOUSE BANK DATA
+*&---------------------------------------------------------------------*
+DATA: it_housebank_f4 TYPE TABLE OF t012k,
+      wa_housebank_f4 TYPE t012k.
+
+*&---------------------------------------------------------------------*
+*& DROPDOWN VALUES
+*&---------------------------------------------------------------------*
+DATA: it_vrm_bukrs TYPE TABLE OF vrm_value,
+      it_vrm_hbkid TYPE TABLE OF vrm_value,
+      it_vrm_hktid TYPE TABLE OF vrm_value.
+
+*&---------------------------------------------------------------------*
+*& DYNAMIC READ/UPDATE & SELECTION
+*&---------------------------------------------------------------------*
+DATA: it_dynpread TYPE TABLE OF dynpread,
+      wa_dynpread TYPE dynpread,
+      it_rtab     TYPE TABLE OF ddshretval,
+      it_dselc    TYPE TABLE OF dselc,
+      it_dfies    TYPE TABLE OF dfies,
+      l_where     TYPE string,
+      l_option    TYPE char1,
+      lv_stru     TYPE char50,
+      lv_fld      TYPE string,
+      lv_bukrs_h  TYPE string,
+      lv_hbkid_h  TYPE string,
+      lv_hktid_h  TYPE string,
+      lv_mode     TYPE string.
+
+*&---------------------------------------------------------------------*
+*& LONG TEXT & FORM DATA
+*&---------------------------------------------------------------------*
+DATA: "ttab         TYPE TABLE OF ttxit,
+      xthead       TYPE thead.
+
+
+TYPES: BEGIN OF ts_zlc_rel_hist.
+         INCLUDE STRUCTURE zlc_rel_hist.
+TYPES:   rel_name TYPE zlc_rel_lvl-rel_name,
+       END OF ts_zlc_rel_hist.
+
+DATA: it_rel_hist TYPE TABLE OF ts_zlc_rel_hist,
+      wa_rel_hist TYPE ts_zlc_rel_hist.
+
+CONTROLS: tbl_rel_hist TYPE TABLEVIEW USING SCREEN 202.
+
+DATA: g_tbl_rel_hist_lines TYPE sy-loopc,
+      ok_0202              TYPE sy-ucomm.
+
+
+
+*&---------------------------------------------------------------------*
+*& LONG TEXT (TXTALL) - TYPES
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_buf,
+         tdobject TYPE tdobject,
+         tdname   TYPE tdname,
+         tdid     TYPE tdid,
+         tdline   TYPE tline-tdline,
+       END OF ty_buf.
+
+TYPES: text_table_type(132) TYPE c OCCURS 0.
+TYPES: item_table_type LIKE STANDARD TABLE OF mtreeitm WITH DEFAULT KEY.
+
+TYPES: BEGIN OF t_tline.
+         INCLUDE STRUCTURE tline.
+TYPES: END OF t_tline.
+
+TYPES: BEGIN OF ty_head.
+         INCLUDE STRUCTURE thead.
+TYPES: END OF ty_head.
+
+TYPES: BEGIN OF t_lhead.
+         INCLUDE STRUCTURE thead.
+TYPES:   spras TYPE sy-langu,
+       END OF t_lhead.
+
+TYPES: BEGIN OF ty_ttxid.
+         INCLUDE STRUCTURE ttxid.
+TYPES:   tdtext TYPE ttxit-tdtext,
+       END OF ty_ttxid.
+
+CONSTANTS: gc_tree_structure LIKE dd03p-tabname VALUE 'SDTEXT_TREESITEM'.
+
+*&---------------------------------------------------------------------*
+*& LONG TEXT (TXTALL) - DATA
+*&---------------------------------------------------------------------*
+DATA: it_buf TYPE STANDARD TABLE OF ty_buf,
+      wa_buf TYPE ty_buf.
+
+DATA: tlinetab TYPE t_tline OCCURS 10 WITH HEADER LINE.
+DATA: ttab TYPE TABLE OF ty_ttxid WITH HEADER LINE.
+DATA: tinlinetab TYPE tline OCCURS 10 WITH HEADER LINE.
+
+DATA: g_node_key       TYPE tv_nodekey,
+      g_node_key_old   TYPE tv_nodekey,
+      hierarchy_header TYPE treev_hhdr,
+      text_change_flg  TYPE i,
+      g_event(30)      TYPE c.
+
+DATA: lhead TYPE t_lhead OCCURS 0 WITH HEADER LINE.
+
+DATA: flag_read       TYPE boolean,
+      flag_text       TYPE c,
+      cursor_node_key TYPE tv_nodekey,
+      thead           TYPE thead.
+
+DATA: editor              TYPE REF TO cl_gui_textedit,
+      gv_splitter         TYPE REF TO cl_gui_easy_splitter_container,
+      g_custom_container1 TYPE REF TO cl_gui_custom_container,
+      gv_tree             TYPE REF TO cl_gui_column_tree.
+
+*&---------------------------------------------------------------------*
+*& CLASS FOR TREE EVENTS
+*&---------------------------------------------------------------------*
+CLASS splitter_control DEFINITION.
+  PUBLIC SECTION.
+    METHODS:
+      handle_node_double_click
+        FOR EVENT node_double_click OF cl_gui_column_tree
+        IMPORTING node_key,
+      handle_item_double_click
+        FOR EVENT item_double_click OF cl_gui_column_tree
+        IMPORTING node_key item_name,
+      handle_link_click
+        FOR EVENT link_click OF cl_gui_column_tree
+        IMPORTING node_key item_name.
+ENDCLASS.
+
+CLASS splitter_control IMPLEMENTATION.
+  METHOD handle_node_double_click.
+  ENDMETHOD.
+  METHOD handle_item_double_click.
+  ENDMETHOD.
+  METHOD handle_link_click.
+    g_event = 'LINK_CLICK'.
+    g_node_key = node_key.
+  ENDMETHOD.
+ENDCLASS.
+
+DATA: gv_application TYPE REF TO splitter_control.
+
+*&---------------------------------------------------------------------*
+*& CLASS FOR EDITOR DOUBLE-CLICK
+*&---------------------------------------------------------------------*
+CLASS c_event_receiver DEFINITION.
+  PUBLIC SECTION.
+    METHODS event_handler_dblclick
+        FOR EVENT dblclick OF cl_gui_textedit.
+ENDCLASS.
+
+CLASS c_event_receiver IMPLEMENTATION.
+  METHOD event_handler_dblclick.
+    SUPPRESS DIALOG.
+  ENDMETHOD.
+ENDCLASS.
+
+DATA: event_receiver TYPE REF TO c_event_receiver.
+
+DATA: ok_0901 TYPE sy-ucomm.
+
+
+
+
+*&---------------------------------------------------------------------*
+*& REQUEST SLIP EXCEL EXPORT - this block is new added
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_req_slip_out,
+         field_no   TYPE char6,
+         field_name TYPE char60,
+         content    TYPE char250,
+       END OF ty_req_slip_out.
+
+DATA: it_req_slip_out TYPE TABLE OF ty_req_slip_out.
+*&---------------------------------------------------------------------*
+*& AUDIT NOTE EXCEL EXPORT - this block is new added
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_audit_out,
+         particular TYPE char35,
+         rate1      TYPE char20,
+         amt1       TYPE wertv8,
+         rate2      TYPE char20,
+         amt2       TYPE wertv8,
+         rate3      TYPE char20,
+         amt3       TYPE wertv8,
+         rate4      TYPE char20,
+         amt4       TYPE wertv8,
+         rate5      TYPE char20,
+         amt5       TYPE wertv8,
+         rate6      TYPE char20,
+         amt6       TYPE wertv8,
+       END OF ty_audit_out.
+
+TYPES: BEGIN OF ty_audit_rate,
+         banka      TYPE bnka-banka,
+         usance_txt TYPE char30,
+         comp_txt   TYPE char30,
+         rate_txt   TYPE char20,
+         max_txt    TYPE char20,
+         limit_cr   TYPE p DECIMALS 2,
+         total_amt  TYPE wertv8,
+         remarks    TYPE char30,               "this line is new added - ZLC_RPT_AUDIT_NOTE ty_rate jaisa hi hona chahiye (IMPORT)
+       END OF ty_audit_rate.
+
+DATA: it_audit_out  TYPE TABLE OF ty_audit_out,
+      it_audit_rate TYPE TABLE OF ty_audit_rate.
+*&---------------------------------------------------------------------*
+*& ATTACHMENT (ATTALL) - TYPES & DATA
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_lc_attach,
+         sel       TYPE c,
+         versb     TYPE zicg_ta_lcattach-versb,
+         file_name TYPE zicg_ta_lcattach-file_name,
+         doc_type  TYPE zicg_ta_lcattach-doc_type,    "this line is new added
+       END OF ty_lc_attach.
+
+DATA: it_attch  TYPE TABLE OF zicg_ta_lcattach,
+      wa_attch  TYPE zicg_ta_lcattach,
+      it_attach TYPE TABLE OF ty_lc_attach,
+      wa_attach TYPE ty_lc_attach.
+
+FIELD-SYMBOLS: <wa_attch> TYPE zicg_ta_lcattach.
+
+CONTROLS: tbl_att TYPE TABLEVIEW USING SCREEN 902.
+
+DATA: g_tbl_att_lines  LIKE sy-loopc,
+      gv_cur_versb     TYPE zicg_ta_lcattach-versb,
+      ok_0902          TYPE sy-ucomm,
+      st_funkey_attach TYPE smp_dyntxt.
+
+*DATA: lt_pdf TYPE STANDARD TABLE OF solix.
+DATA: lt_pdf TYPE enh_version_management_hex_tb.
+
+
+
+
+*&---------------------------------------------------------------------*
+*& COMPARE - TYPES & DATA
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_compare,
+         fieldname TYPE fieldname,
+         old_value TYPE char50,
+         new_value TYPE char50,
+       END OF ty_compare.
+
+DATA: it_compare TYPE TABLE OF ty_compare,
+      wa_compare TYPE ty_compare.
+
+
+
+
+
+
+*&---------------------------------------------------------------------*
+*& EMAIL NOTIFICATION - TYPES & DATA
+*&---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_lc_mail_usr,
+         bname TYPE sy-uname,
+         cc    TYPE c,
+       END OF ty_lc_mail_usr.
+
+*&---------------------------------------------------------------------*
+*& EMAIL NOTIFICATION - TYPES & DATA
+*&---------------------------------------------------------------------*
+DATA: it_mail_id      TYPE TABLE OF zist_bg_9001,
+      wa_mail_id      TYPE zist_bg_9001,
+      gv_mail_sub     TYPE so_obj_des,
+      gv_mail_sub_lng TYPE string,          "this line is new added - #20 lamba mail subject (so_obj_des sirf 50 char)
+      it_body         TYPE soli_tab,
+      wa_body         TYPE soli,
+      amout           TYPE string,
+      gv_mail_cat     TYPE string,          "this line is new added - Domestic / Foreign
+      gv_mail_bukrs   TYPE string,          "this line is new added - 1000 - Company naam
+      gv_mail_amt     TYPE string,          "this line is new added - Amount of LC, Indian format
+      gv_mail_me      TYPE string,          "this line is new added - bhejne wale ka naam (ID)
+      gv_mail_req     TYPE string,          "this line is new added - requester ka naam (ID)
+      gs_lc_105       TYPE zicg_ta_mmlcappl,  "this line is new added - T&C popup kholne se pehle ki copy (Cancel par restore)
+      gs_trn_105      TYPE zicg_ta_lcap_trn,  "this line is new added
+      gv_105_ok       TYPE c,                 "this line is new added - 'X' = popup OK (SUBMIT) se band hua
+      gs_lc_104       TYPE zicg_ta_mmlcappl,  "this line is new added - Finance popup kholne se pehle ki copy (Cancel par restore)
+      gv_104_ok       TYPE c,                 "this line is new added - 'X' = Finance popup OK (SUB) se band hua
+      gv_uname(90)    TYPE c,
+      gv_sub_init(50) TYPE c.
+*&---------------------------------------------------------------------*
+*& CREATE WITH REFERENCE          "this block is new added
+*&---------------------------------------------------------------------*
+DATA: gv_ref_lcno  TYPE zicg_ta_mmlcappl-lcintnum,   "this line is new added
+      gv_copy_ind  TYPE c.                            "this line is new added
+*&---------------------------------------------------------------------*
+*& VERSION CYCLE CONTROL (BG-jaisa)          "this block is new added
+*&---------------------------------------------------------------------*
+DATA: gv_lc_cycle_new TYPE c.   "this line is new added - 'X' matlab ye Amendment/Closure cycle abhi FRESH shuru hua hai (versb badhega); blank matlab wahi cycle continue ho raha hai (versb same rahega)
+*&---------------------------------------------------------------------*
+*& BANK REQUEST LETTER PDF - TYPES          "this block is new added
+*&---------------------------------------------------------------------*
+TYPES: tt_pdf_lines TYPE TABLE OF string.
+
+TYPES: BEGIN OF ty_pdf_word,
+         text TYPE string,
+         font TYPE string,
+       END OF ty_pdf_word,
+       tt_pdf_words TYPE TABLE OF ty_pdf_word.
+
+TYPES: BEGIN OF ty_lc_ltr,
+         fld  TYPE string,
+         name TYPE string,
+         cont TYPE string,
+       END OF ty_lc_ltr,
+       tt_lc_ltr TYPE TABLE OF ty_lc_ltr.
+       CONSTANTS: gc_pdf_nl TYPE string VALUE '||NL||'.   "this line is new added - hard line break marker for PDF cells
+
+       DATA: gv_cursor_102 TYPE char61.   "this line is new added - tab 102 par Enter ke baad cursor wahin rahe
+       DATA: gv_cursor_100 TYPE char61.   "this line is new added - screen 100 par Enter ke baad cursor wahin rahe
+* this block is new added - #21 46A/47A popup (screen 0903) - Save / Cancel button
+DATA: go_ltxt_cont  TYPE REF TO cl_gui_custom_container,
+      go_ltxt_edit  TYPE REF TO cl_gui_textedit,
+      gt_ltxt_tab   TYPE TABLE OF tdline,
+      gt_ltxt_ex    TYPE TABLE OF sy-ucomm,
+      gv_ltxt_ro    TYPE c,
+      gv_ltxt_save  TYPE c,
+      gv_ltxt_title TYPE char60,
+      gv_ltxt_str   TYPE string,              "this line is new added - #21 editor ka poora text (paragraph = newline)
+      gv_uc_0903    TYPE sy-ucomm,
+      ok_0903       TYPE sy-ucomm.
+* end of new block

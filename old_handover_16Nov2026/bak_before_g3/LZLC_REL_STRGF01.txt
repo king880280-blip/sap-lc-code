@@ -1,0 +1,76 @@
+*----------------------------------------------------------------------*
+***INCLUDE LZLC_REL_STRGF01.
+*----------------------------------------------------------------------*
+*& Form ZZ_RELSTRG_CHK - SM30 save se pehle check (event 01)   "this form is new added - 14 Nov
+*& BG (ZIBS_BG_REL_STRG) jaisa: Company Code / Vertical dono khaali na
+*& hon, Min / Max level sahi hon (ZLC_REL_LVL mein ho).
+*&---------------------------------------------------------------------*
+FORM zz_relstrg_chk.
+  DATA: ls_rs  TYPE zlc_rel_strg,
+        lv_cnt TYPE i,
+        lv_txt TYPE string,
+        lv_key TYPE string,
+        lv_tab TYPE string.                               "this line is new added - Step 2
+
+  LOOP AT total.
+    CHECK <action> EQ neuer_eintrag OR <action> EQ aendern.
+    ls_rs = <vim_total_struc>.
+    CLEAR lv_txt.
+    lv_key = |{ ls_rs-process } / { ls_rs-bukrs } / { ls_rs-vertical }|.
+
+*   this block is new added - Step 2: Process LC / BOE / FLC
+    IF ls_rs-process NE 'LC' AND ls_rs-process NE 'BOE'
+       AND ls_rs-process NE 'FLC'.
+      lv_txt = |{ lv_key }: Process must be LC, BOE or FLC|.
+    ELSEIF ls_rs-bukrs IS INITIAL AND ls_rs-vertical IS INITIAL.
+      lv_txt = |{ lv_key }: Enter Company Code or Vertical (or both)|.
+    ELSEIF ls_rs-min_rel_seq IS INITIAL OR ls_rs-max_rel_seq IS INITIAL.
+      lv_txt = |{ lv_key }: Min and Max Release Seq are mandatory|.
+    ELSEIF ls_rs-min_rel_seq GT ls_rs-max_rel_seq.
+      lv_txt = |{ lv_key }: Min Release Seq cannot be more than Max|.
+    ENDIF.
+
+*   this block is changed - Step 2: LC levels ZLC_REL_LVL, BOE/FLC levels ZBOE_REL_LVL
+    IF lv_txt IS INITIAL.
+      IF ls_rs-process EQ 'LC'.
+        lv_tab = 'ZLC_REL_LVL'.
+        SELECT COUNT(*) FROM zlc_rel_lvl INTO @lv_cnt
+          WHERE rel_seq EQ @ls_rs-min_rel_seq.
+      ELSE.
+        lv_tab = 'ZBOE_REL_LVL'.
+        SELECT COUNT(*) FROM zboe_rel_lvl INTO @lv_cnt
+          WHERE rel_seq EQ @ls_rs-min_rel_seq.
+      ENDIF.
+      IF lv_cnt EQ 0.
+        lv_txt = |{ lv_key }: Level { ls_rs-min_rel_seq } does not exist in { lv_tab }|.
+      ELSEIF ls_rs-max_rel_seq NE '99'.
+        IF ls_rs-process EQ 'LC'.
+          SELECT COUNT(*) FROM zlc_rel_lvl INTO @lv_cnt
+            WHERE rel_seq EQ @ls_rs-max_rel_seq.
+        ELSE.
+          SELECT COUNT(*) FROM zboe_rel_lvl INTO @lv_cnt
+            WHERE rel_seq EQ @ls_rs-max_rel_seq.
+        ENDIF.
+        IF lv_cnt EQ 0.
+          lv_txt = |{ lv_key }: Level { ls_rs-max_rel_seq } does not exist in { lv_tab }|.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+*   Vertical - bhara ho to master mein ho
+    IF lv_txt IS INITIAL AND ls_rs-vertical IS NOT INITIAL.
+      SELECT COUNT(*) FROM zibs_bg_vertical INTO @lv_cnt
+        WHERE zzvertical EQ @ls_rs-vertical.
+      IF lv_cnt EQ 0.
+        lv_txt = |{ lv_key }: Vertical { ls_rs-vertical } does not exist in ZIBS_BG_VERTICAL|.
+      ENDIF.
+    ENDIF.
+
+    IF lv_txt IS NOT INITIAL.
+      MESSAGE lv_txt TYPE 'S' DISPLAY LIKE 'E'.
+      vim_abort_saving = 'X'.
+      sy-subrc = 4.
+      EXIT.
+    ENDIF.
+  ENDLOOP.
+ENDFORM.                                                  "this form is changed - 15 Nov Step 2 PROCESS

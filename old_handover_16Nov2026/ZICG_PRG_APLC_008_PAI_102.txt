@@ -1,0 +1,237 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PAI_102
+*&---------------------------------------------------------------------*
+
+
+*{   INSERT         GDVK901322                                        1
+*&---------------------------------------------------------------------*
+*&      Module  user_command_102  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE user_command_102 INPUT.
+*
+*  DATA: lv_interest_amt TYPE zicg_ta_mmlcappl-added_interest_amt,   "this line is new added
+*        lv_gst_pct      TYPE p DECIMALS 2.                     "this line is new added
+*
+** this block is new added - Foreign LC: Amount of LC = Amount of Material
+** + Other Charges. GST/TDS/Interest chain Foreign mein nahi chalti.
+*  IF zicg_ta_mmlcappl-lc_category = 'FRGN'.
+*
+*    CLEAR: zicg_ta_mmlcappl-add_gst,          zicg_ta_mmlcappl-cgst,
+*           zicg_ta_mmlcappl-sgst,             zicg_ta_mmlcappl-igst,
+*           zicg_ta_mmlcappl-sub_total,        zicg_ta_mmlcappl-less_tds,
+*           zicg_ta_mmlcappl-amt_adv_minus,    zicg_ta_mmlcappl-balance_amt,
+*           zicg_ta_mmlcappl-add_interest,     zicg_ta_mmlcappl-interest_day,
+*           zicg_ta_mmlcappl-added_interest_amt,
+*           zicg_ta_mmlcappl-add_gst_interest, zicg_ta_mmlcappl-debit_note,
+*           zicg_ta_mmlcappl-less_tds_10,      zicg_ta_mmlcappl-total_interest.
+*
+*    zicg_ta_mmlcappl-amt_of_lc = zicg_ta_mmlcappl-amt_of_material
+*                               + zicg_ta_mmlcappl-othchrg.
+*    zicg_ta_mmlcappl-lcbnkamt  = zicg_ta_mmlcappl-amt_of_lc.
+*
+*    DATA: ls_spell_frgn TYPE spell.
+*    CLEAR zicg_ta_mmlcappl-amt_in_word.
+*    CALL FUNCTION 'SPELL_AMOUNT'
+*      EXPORTING
+*        amount    = zicg_ta_mmlcappl-amt_of_lc
+*        currency  = zicg_ta_mmlcappl-waers
+*      IMPORTING
+*        in_words  = ls_spell_frgn
+*      EXCEPTIONS
+*        not_found = 1
+*        too_large = 2
+*        OTHERS    = 3.
+*    IF sy-subrc = 0.
+*      CONCATENATE zicg_ta_mmlcappl-waers ls_spell_frgn-word
+*             INTO zicg_ta_mmlcappl-amt_in_word SEPARATED BY space.
+*    ENDIF.
+*
+*    zicg_ta_mmlcappl-lcrealamt = zicg_ta_mmlcappl-lcbnkamt +
+*                                 ( zicg_ta_mmlcappl-lcbnkamt *
+*                                   zicg_ta_lcap_trn-tolerance / 100 ).
+*
+*    PERFORM conv_curr USING    zicg_ta_mmlcappl-lcrealamt
+*                      CHANGING zicg_ta_mmlcappl-utilamnt.
+*    RETURN.
+*  ENDIF.
+** end of new block
+*
+** this block is new added - Amount of Material se poori chain calculate
+** karo, taaki har field manually type na karni pade
+*
+** this line is new added - GST % ab CGST+SGST+IGST se aayega, hardcoded nahi
+*  lv_gst_pct = zicg_ta_mmlcappl-cgst + zicg_ta_mmlcappl-sgst + zicg_ta_mmlcappl-igst.
+*
+** Step 1: GST on Amount of Material (rate = CGST+SGST+IGST)   "this line is changed
+*  zicg_ta_mmlcappl-add_gst = zicg_ta_mmlcappl-amt_of_material * lv_gst_pct / 100.  "this line is changed
+*
+** Step 2: Sub Total
+*  zicg_ta_mmlcappl-sub_total = zicg_ta_mmlcappl-amt_of_material
+*                              + zicg_ta_mmlcappl-add_gst.
+*
+*
+** Step 3: TDS 0.1% on Amount of Material - default auto, user override   "this line is changed
+** (0 bhi) respect hota hai, dobara overwrite nahi
+*  PERFORM set_default_tds.                                       "this line is new added
+*
+** Step 3: TDS 0.1% on Amount of Material - sirf tab default lagao
+** jab field abhi khaali hai. Ek baar value aa gayi (auto ya manual),
+** usko dobara overwrite nahi karenge - taaki user apni value rakh
+** sake (chahe 0, chahe 2%, kuch bhi).
+**  IF zicg_ta_mmlcappl-less_tds IS INITIAL.                    "this line is new added
+**    zicg_ta_mmlcappl-less_tds = zicg_ta_mmlcappl-amt_of_material * '0.001'.
+**  ENDIF.                                                        "this line is new added
+*
+** Step 4: Balance Amount = Sub Total - TDS - Amount Advanced
+*  zicg_ta_mmlcappl-balance_amt = zicg_ta_mmlcappl-sub_total
+*                                - zicg_ta_mmlcappl-less_tds
+*                                - zicg_ta_mmlcappl-amt_adv_minus.
+*
+** Step 5: Interest Amount = Balance x Rate% x Days / 36500
+*  IF zicg_ta_mmlcappl-add_interest IS NOT INITIAL
+* AND zicg_ta_mmlcappl-interest_day IS NOT INITIAL.
+*    lv_interest_amt = zicg_ta_mmlcappl-balance_amt
+*                     * zicg_ta_mmlcappl-add_interest
+*                     * zicg_ta_mmlcappl-interest_day / 36500.
+*
+*
+*  ELSE.
+*    CLEAR lv_interest_amt.
+*  ENDIF.
+*
+*  "Display calculated Interest Amount
+*  zicg_ta_mmlcappl-added_interest_amt = lv_interest_amt.
+*
+** Step 6: GST on Interest (same rate as Step 1 - CGST+SGST+IGST)   "this line is changed
+*  zicg_ta_mmlcappl-add_gst_interest = lv_interest_amt * lv_gst_pct / 100.
+*
+** Step 7: Debit Note = Interest + GST on Interest
+*  zicg_ta_mmlcappl-debit_note = lv_interest_amt + zicg_ta_mmlcappl-add_gst_interest.
+*
+** Step 8: TDS 10% on Interest
+*  zicg_ta_mmlcappl-less_tds_10 = lv_interest_amt * '0.10'.
+*
+** Step 9: Total Interest = Interest + GST on Interest - TDS on Interest
+*  zicg_ta_mmlcappl-total_interest = lv_interest_amt
+*                                   + zicg_ta_mmlcappl-add_gst_interest
+*                                   - zicg_ta_mmlcappl-less_tds_10.
+*
+** Step 10: Amount of LC = Balance Amount + Total Interest
+*  zicg_ta_mmlcappl-amt_of_lc = zicg_ta_mmlcappl-balance_amt
+*                              + zicg_ta_mmlcappl-total_interest.
+*
+** this block is new added - Amount of LC nearest rupee tak round off
+** (Step 10 ke baad hi, taaki LCBNKAMT / LCREALAMT / UTILAMNT / bank
+** limit check sab rounded value se calculate hon)
+*  zicg_ta_mmlcappl-amt_of_lc = round( val = zicg_ta_mmlcappl-amt_of_lc
+*                                      dec = 0 ).
+*
+** this block is changed - Amount of LC (final total) ab LC Bank Value
+** ko hi overwrite karega
+*  IF zicg_ta_mmlcappl-amt_of_lc IS NOT INITIAL.
+*    zicg_ta_mmlcappl-lcbnkamt = zicg_ta_mmlcappl-amt_of_lc.
+*  ENDIF.
+*
+*  DATA: ls_spell TYPE spell,                                       "this line is new added
+*        lv_words TYPE string.                                      "this line is new added
+*
+** this block is changed - INR ke liye Indian format (Lakh/Crore),
+** existing FORM PDF_AMOUNT_WORDS reuse kiya. Baaki currency ke liye
+** purana SPELL_AMOUNT (Million/Billion) hi rahega.
+*  IF zicg_ta_mmlcappl-waers = 'INR'.
+*    CLEAR: zicg_ta_mmlcappl-amt_in_word, lv_words.
+*    PERFORM pdf_amount_words USING    zicg_ta_mmlcappl-amt_of_lc
+*                             CHANGING lv_words.
+*    zicg_ta_mmlcappl-amt_in_word = |INR { to_upper( lv_words ) } ONLY|.
+*
+*  ELSE.
+*    CALL FUNCTION 'SPELL_AMOUNT'
+*      EXPORTING
+*        amount    = zicg_ta_mmlcappl-amt_of_lc
+*        currency  = zicg_ta_mmlcappl-waers                           "this line is changed - LC ki actual currency use karo (INR/USD/jo bhi ho), hardcode nahi
+*      IMPORTING
+*        in_words  = ls_spell
+*      EXCEPTIONS
+*        not_found = 1
+*        too_large = 2
+*        OTHERS    = 3.
+*    IF sy-subrc = 0.
+*      CONCATENATE zicg_ta_mmlcappl-waers ls_spell-word INTO zicg_ta_mmlcappl-amt_in_word SEPARATED BY space.   "this line is changed - waers prefix, INR fixed nahi
+*    ENDIF.
+*  ENDIF.                                            "this line is new added
+** Calculate LC Real Value
+*  zicg_ta_mmlcappl-lcrealamt = zicg_ta_mmlcappl-lcbnkamt +
+*                               ( zicg_ta_mmlcappl-lcbnkamt *
+*                               zicg_ta_lcap_trn-tolerance / 100 ).
+*
+** Calculate Utilized LC Amount in INR on LC Real Value.
+*  PERFORM conv_curr USING   zicg_ta_mmlcappl-lcrealamt  CHANGING
+*                          zicg_ta_mmlcappl-utilamnt.
+*
+*
+* this block is changed - poori chain FORM CALC_LC_AMOUNT (F01) mein
+* shift ki, taaki tab 101 / SAVE / LC open par bhi same logic chale
+    GET CURSOR FIELD gv_cursor_102.          "this line is new added - kis field par Enter dabaya
+  PERFORM calc_lc_amount.
+* this block is new added - Enter par hi bata do, SAVE par error aayega
+  IF zicg_ta_mmlcappl-lc_category NE 'FRGN'
+     AND zicg_ta_mmlcappl-cgst IS NOT INITIAL
+     AND zicg_ta_mmlcappl-igst IS NOT INITIAL.
+    MESSAGE 'Maintain either CGST/SGST or IGST, not both' TYPE 'S' DISPLAY LIKE 'W'.
+  ENDIF.
+ENDMODULE.
+
+*}   INSERT
+
+
+*Messages
+*----------------------------------------------------------
+*
+* Message class: SY
+*499   & & & &
+*&---------------------------------------------------------------------*
+*& Module F4_CGST / F4_IGST INPUT              "this MODULE is new added
+*& Screen 102 POV: CGST / IGST rates GST master ZLC_GST_RATE se
+*&---------------------------------------------------------------------*
+MODULE f4_cgst INPUT.
+  PERFORM gst_rate_f4 USING 'CGST' 'ZICG_TA_MMLCAPPL-CGST'.
+ENDMODULE.
+
+MODULE f4_igst INPUT.
+  PERFORM gst_rate_f4 USING 'IGST' 'ZICG_TA_MMLCAPPL-IGST'.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module CHK_CGST / CHK_IGST INPUT            "this MODULE is new added
+*& Rate GST master (ZLC_GST_RATE) mein nahi hai to wahin error -
+*& field khula rehta hai, user sahi rate daale (F4 se)
+*&---------------------------------------------------------------------*
+MODULE chk_cgst INPUT.
+  PERFORM chk_gst_field USING 'CGST' zicg_ta_mmlcappl-cgst.
+ENDMODULE.
+
+MODULE chk_igst INPUT.
+  PERFORM chk_gst_field USING 'IGST' zicg_ta_mmlcappl-igst.
+ENDMODULE.
+
+FORM chk_gst_field USING p_type TYPE c
+                         p_rate TYPE any.
+  DATA: lv_ok  TYPE c,
+        lv_dec TYPE p LENGTH 7 DECIMALS 2,
+        lv_txt TYPE c LENGTH 10.
+  IF p_rate IS INITIAL
+  OR mcode = 'DISP'
+  OR zicg_ta_mmlcappl-lc_category = 'FRGN'
+  OR ( zicg_ta_mmlcappl-lc_status = c_live AND gv_lc_alloc_type = c_normal ).
+    RETURN.
+  ENDIF.
+* this block is removed - #10 GST % open: master mein na ho to bhi error nahi (F4 suggestion rehta hai)
+*  PERFORM check_gst_rate USING p_type p_rate CHANGING lv_ok.
+*  IF lv_ok IS INITIAL.
+*    lv_dec = p_rate.
+*    WRITE lv_dec TO lv_txt LEFT-JUSTIFIED.
+*    MESSAGE |{ p_type } { lv_txt }% is not maintained in GST master. Please select from F4| TYPE 'E'.
+*  ENDIF.
+ENDFORM.

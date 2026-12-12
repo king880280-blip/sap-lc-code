@@ -1,0 +1,96 @@
+*----------------------------------------------------------------------*
+***INCLUDE LZLC_USR_VERTF01.
+*----------------------------------------------------------------------*
+*& Form ZZ_USRVERT_CHK - SM30 save se pehle check (event 01)   "this form is new added - 14 Nov
+*& BG (ZIBS_BG_USR_VERT) jaisa LC user table ZLC_USR_VERT.
+*& Yahan: Vertical (ya ALL), Level aur Email ID.
+*&---------------------------------------------------------------------*
+FORM zz_usrvert_chk.
+  DATA: ls_uv  TYPE zlc_usr_vert,
+        lv_cnt TYPE i,
+        lv_txt TYPE string.
+  DATA: lt_all TYPE TABLE OF zlc_usr_vert,               "this line is new added - screen ki saari (deleted chhod kar) rows
+        ls_oth TYPE zlc_usr_vert.                       "this line is new added
+
+* this block is new added - Option 1: ek user ka level saari rows mein same
+  LOOP AT total.
+    CHECK <action> NE geloescht AND <action> NE neuer_geloescht
+      AND <action> NE update_geloescht.
+    APPEND <vim_total_struc> TO lt_all.
+  ENDLOOP.
+
+  LOOP AT total.
+    CHECK <action> EQ neuer_eintrag OR <action> EQ aendern.
+    ls_uv = <vim_total_struc>.
+    CLEAR lv_txt.
+
+    IF ls_uv-uname IS INITIAL.
+      lv_txt = 'User ID is mandatory'.
+    ENDIF.
+
+*   Vertical - master mein ho ya ALL
+    IF lv_txt IS INITIAL.
+      IF ls_uv-zzvertical IS INITIAL.
+        lv_txt = |User { ls_uv-uname }: Vertical is mandatory (use ALL for all verticals)|.
+      ELSEIF ls_uv-zzvertical NE 'ALL'.
+        SELECT COUNT(*) FROM zibs_bg_vertical INTO @lv_cnt
+          WHERE zzvertical EQ @ls_uv-zzvertical.
+        IF lv_cnt EQ 0.
+          lv_txt = |User { ls_uv-uname }: Vertical { ls_uv-zzvertical } does not exist in ZIBS_BG_VERTICAL|.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+*   Level - 99 (Finance) ya ZLC_REL_LVL mein ho
+    IF lv_txt IS INITIAL.
+      IF ls_uv-rel_level IS INITIAL.
+        lv_txt = |User { ls_uv-uname }: Release Level is mandatory|.
+      ELSEIF ls_uv-rel_level NE '99'.
+        SELECT COUNT(*) FROM zlc_rel_lvl INTO @lv_cnt
+          WHERE rel_seq EQ @ls_uv-rel_level.
+        IF lv_cnt EQ 0.
+          lv_txt = |User { ls_uv-uname }: Release Level { ls_uv-rel_level } does not exist in ZLC_REL_LVL|.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+*   this block is new added - Email mandatory (mail sirf isi table se jaata hai)
+    IF lv_txt IS INITIAL AND ls_uv-email_id IS INITIAL.
+      lv_txt = |User { ls_uv-uname }: Email ID is mandatory|.
+    ENDIF.
+
+*   this block is new added - Option 1: user ka level har row mein same ho
+    IF lv_txt IS INITIAL.
+      LOOP AT lt_all INTO ls_oth WHERE uname = ls_uv-uname
+                                   AND rel_level NE ls_uv-rel_level.
+        lv_txt = |User { ls_uv-uname } has Level { ls_oth-rel_level } in another row. One user can have only one level.|.
+        EXIT.
+      ENDLOOP.
+    ENDIF.
+    IF lv_txt IS INITIAL.                         "screen par na dikhi DB rows bhi dekho
+      SELECT * FROM zlc_usr_vert INTO TABLE @DATA(lt_db)
+        WHERE uname = @ls_uv-uname AND rel_level NE @ls_uv-rel_level.
+      LOOP AT lt_db INTO ls_oth.
+        READ TABLE lt_all TRANSPORTING NO FIELDS
+             WITH KEY uname = ls_oth-uname bukrs = ls_oth-bukrs zzvertical = ls_oth-zzvertical.
+        CHECK sy-subrc NE 0.                      "screen par hai to upar check ho gaya
+        lv_txt = |User { ls_uv-uname } has Level { ls_oth-rel_level } in another row. One user can have only one level.|.
+        EXIT.
+      ENDLOOP.
+    ENDIF.
+
+*   Email - bhara ho to sahi format
+    IF lv_txt IS INITIAL AND ls_uv-email_id IS NOT INITIAL.
+      IF ls_uv-email_id NS '@' OR ls_uv-email_id NS '.'.
+        lv_txt = |User { ls_uv-uname }: Email ID { ls_uv-email_id } is not valid|.
+      ENDIF.
+    ENDIF.
+
+    IF lv_txt IS NOT INITIAL.
+      MESSAGE lv_txt TYPE 'S' DISPLAY LIKE 'E'.
+      vim_abort_saving = 'X'.
+      sy-subrc = 4.
+      EXIT.
+    ENDIF.
+  ENDLOOP.
+ENDFORM.                                                  "this form is new added - 14 Nov

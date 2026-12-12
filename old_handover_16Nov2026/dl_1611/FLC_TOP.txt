@@ -1,0 +1,154 @@
+*&---------------------------------------------------------------*
+*& Include             ZICG_PRG_APLC_FLCACPT_TOP
+*&---------------------------------------------------------------*
+TABLES: ekko, ekpo, lfa1,
+        zicg_ta_mmlcappl,
+        zicg_ta_flcreq,
+        zicg_ta_flcpost.
+*        zicg_ta_flcatt.
+
+DATA: gs_flcatt TYPE zicg_ta_flcatt.
+
+DATA: gs_flcreq     TYPE zicg_ta_flcreq,
+      gs_flcreq_old TYPE zicg_ta_flcreq.
+
+" this block is new added - ALV ke liye status_text add karne ke liye
+TYPES: BEGIN OF ty_flcreq_alv.
+         INCLUDE STRUCTURE zicg_ta_flcreq.
+TYPES:   status_text(20) TYPE c,
+         name1           TYPE lfa1-name1,             "this line is new added - supplier name
+         lcdocno         TYPE zicg_ta_mmlcappl-lcdocno, "this line is new added - external LC number
+         pending_with    TYPE char30,                   "this line is new added - level name (ZBOE_REL_LVL), BoE jaisa
+       END OF ty_flcreq_alv.
+
+DATA: gt_flcreq_alv TYPE TABLE OF ty_flcreq_alv,   "this line is changed - was TYPE TABLE OF zicg_ta_flcreq
+      gt_attach     TYPE TABLE OF zicg_ta_flcatt,
+      gt_hist       TYPE TABLE OF zicg_ta_flchist.
+
+DATA: go_cc_alv   TYPE REF TO cl_gui_custom_container,
+      go_alv_grid TYPE REF TO cl_gui_alv_grid.
+
+
+DATA: gv_role   TYPE char1,      " 'M' Maker / 'C' Checker / 'F' Finance / 'S' Site poster
+      gv_mode   TYPE char1,      " 'C' Create / 'D' Display / 'E' Edit rejected request (BoE jaisa resubmit)
+      gv_level  TYPE zboe_rel_lvl-rel_seq,   " this line is new added - user ka ZZBOE_REL level
+      gv_final_lvl TYPE zboe_rel_lvl-rel_seq," this line is new added - ZBOE_REL_LVL ka final (site) level
+      gv_reqno  TYPE zflc_reqno,
+      ok_code   TYPE sy-ucomm.
+
+CONSTANTS: c_role_maker   TYPE char1 VALUE 'M',
+           c_role_checker TYPE char1 VALUE 'C',
+           c_role_finance TYPE char1 VALUE 'F',
+           c_role_site    TYPE char1 VALUE 'S'.         " this line is new added - site posts, BoE jaisa
+*           c_site_lvl     TYPE char2 VALUE '06'.        " this line is removed - ab ZBOE_REL_LVL ka final level (gv_final_lvl)
+
+" this line is new added - level names (Pending With, mail intro)
+DATA: gt_lvl TYPE TABLE OF zboe_rel_lvl.
+
+" this line is new added - site user ke plants (ZBOE_SITE_USER)
+DATA: gt_site_werks TYPE RANGE OF werks_d.
+
+CONSTANTS: c_status_pend_chk TYPE zflc_status VALUE '01',
+           c_status_pend_fin TYPE zflc_status VALUE '02',
+           c_status_posted   TYPE zflc_status VALUE '03',
+           c_status_rejected TYPE zflc_status VALUE '04',
+           c_status_pend_site TYPE zflc_status VALUE '05'.   " this line is new added - Finance approved, pending site posting
+
+
+" this line is new added - vendor name display helper for Screen 200
+DATA: gv_name1 TYPE name1_gp.
+
+" this line is new added - external LC number display helper for Screen 200
+DATA: gv_lcdocno TYPE zicg_ta_mmlcappl-lcdocno.
+
+" this line is new added - mail ke liye LC data (latest version)
+DATA: gv_lc_date  TYPE zicg_ta_mmlcappl-lcdocdt,
+      gv_lc_amt   TYPE zicg_ta_mmlcappl-amt_of_lc,
+      gv_usn_days TYPE zicg_ta_mmlcappl-zzusnc_days.
+
+" this line is new added - LC for which amount/due date were defaulted, so Maker's edits survive Enter
+DATA: gv_fetched_lc TYPE zicg_ta_flcreq-lcintnum.
+
+" this line is new added - amount in words, screen 200/300 (output only)
+DATA: gv_words_fc TYPE char200,
+      gv_words_lc TYPE char200.
+
+" this block is new added - mail engine support structures
+TYPES: BEGIN OF ty_flc_mail,
+         action TYPE char1,
+         email  TYPE ad_smtpadr,
+         name   TYPE char40,
+         cc     TYPE char1,
+       END OF ty_flc_mail.
+
+DATA: it_mail_id  TYPE STANDARD TABLE OF zist_bg_9001,   " this line changed - was TYPE TABLE OF ty_flc_mail
+      wa_mail_id  TYPE zist_bg_9001,                      " this line changed
+      it_body     TYPE TABLE OF solisti1,
+      wa_body     TYPE solisti1,
+      gv_mail_sub TYPE so_obj_des,
+      gv_plantname TYPE char60,
+      gv_amt_str   TYPE char20,
+      gv_reqno_txt TYPE string,      " this line is new added - Req No without leading zeros (mail/messages)
+      gv_lcint_txt TYPE string,      " this line is new added - LC internal no. without leading zeros
+      gv_due_txt   TYPE char10.      " this line is new added - due date in user format for mails
+
+
+
+
+
+" this block is new added - table control display/persistent structures for Screen 400
+TYPES: BEGIN OF ty_flcatt_disp,
+         sel         TYPE xfeld,
+         seqno       TYPE zflc_seqno,
+         file_name   TYPE DB2FILENAME,
+         uploaded_by TYPE uname,
+         uploaded_on TYPE datum,
+       END OF ty_flcatt_disp.
+
+DATA: wa_attach       TYPE ty_flcatt_disp,
+      it_attach       TYPE TABLE OF ty_flcatt_disp,
+      wa_attch        TYPE zicg_ta_flcatt,
+      it_attch        TYPE TABLE OF zicg_ta_flcatt,
+      g_tbl_att_lines TYPE i,
+      fcode           TYPE TABLE OF sy-ucomm.
+
+CONTROLS: tbl_att TYPE TABLEVIEW USING SCREEN 400.
+
+
+" this block is new added - control data derived per plant at posting time
+DATA: gv_gkont TYPE saknr,
+      gv_mwskz TYPE mwskz,
+      gv_bupla TYPE bupla,
+      gv_secco TYPE secco.
+
+" this block is new added - posting engine (Leg 1 / Leg 2) support
+DATA: gt_ftpost TYPE ftpost  OCCURS 0 WITH HEADER LINE,
+      gt_fttax  TYPE fttax   OCCURS 0 WITH HEADER LINE,
+      gt_blntab TYPE blntab  OCCURS 0 WITH HEADER LINE.
+
+TYPES: BEGIN OF ty_log,
+         msgty TYPE char1,
+         text  TYPE string,
+       END OF ty_log.
+DATA: gt_log    TYPE TABLE OF ty_log,
+      gs_log    TYPE ty_log,
+      gv_errcnt TYPE i.
+
+DATA: e_msgid TYPE symsgid,
+      e_msgno TYPE symsgno,
+      e_msgty TYPE symsgty,
+      e_msgv1 TYPE symsgv,
+      e_msgv2 TYPE symsgv,
+      e_msgv3 TYPE symsgv,
+      e_msgv4 TYPE symsgv,
+      e_subrc TYPE sy-subrc.
+
+DATA: gv_belnr_l TYPE bkpf-belnr,
+      gv_gjahr_l TYPE bkpf-gjahr,
+      gv_belnr_a TYPE bkpf-belnr,
+      gv_gjahr_a TYPE bkpf-gjahr.
+
+CONSTANTS: c_post_mode TYPE char1 VALUE 'N'.   " 'N' = silent/background; never 'A' in production
+
+" this line is new added - binary buffer for SHOW_DOCUMENT (Display attachment)
+DATA: lt_pdf TYPE ENH_VERSION_MANAGEMENT_HEX_TB.

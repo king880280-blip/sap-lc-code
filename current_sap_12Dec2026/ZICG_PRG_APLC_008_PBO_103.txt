@@ -1,0 +1,27 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PBO_103
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+*&      Module  init_103  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+"NEW:
+MODULE INIT_103 OUTPUT.
+  IF MCODE = 'DISP' OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).   "this line is changed
+    LOOP AT SCREEN.
+      SCREEN-INPUT = 0.
+      MODIFY SCREEN.
+    ENDLOOP.
+  ENDIF.
+
+  IF MCODE = 'CREA'.
+    IF INDIC = 0.  "calculate for the first time only
+  ZICG_TA_MMLCAPPL-MARGINAMNT = MLCBNKAMT * ZICG_TA_MMLCAPPL-MARGINPERC / 100.
+      IF ZICG_TA_MMLCAPPL-MARGINAMNT > 0.
+        INDIC = 1.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+  PERFORM set_listbox_no_blank.                    "this line is new added - #2 dropdown mein blank line nahi
+ENDMODULE.                 " init_103  OUTPUT

@@ -1,0 +1,66 @@
+*&---------------------------------------------------------------------*
+*& Report ZICG_PRG_APLC_008
+*&---------------------------------------------------------------------*
+*&
+*&---------------------------------------------------------------------*
+REPORT ZICG_PRG_APLC_008 MESSAGE-ID ZICG_APLC.
+
+TABLES : ZICG_TA_MMLC.
+
+
+  INCLUDE ZICG_PRG_APLC_008_TOP.
+  INCLUDE ZICG_PRG_APLC_008_PBO.
+  INCLUDE ZICG_PRG_APLC_008_PAI.
+  INCLUDE ZICG_PRG_APLC_008_PBO_200.
+  INCLUDE ZICG_PRG_APLC_008_PBO_101.
+  INCLUDE ZICG_PRG_APLC_008_PBO_10.
+  INCLUDE ZICG_PRG_APLC_008_PAI_10.
+  INCLUDE ZICG_PRG_APLC_008_PBO_104.
+  INCLUDE ZICG_PRG_APLC_008_PBO_102.
+  INCLUDE ZICG_PRG_APLC_008_PAI_101.
+  INCLUDE ZICG_PRG_APLC_008_PAI_102.
+  INCLUDE ZICG_PRG_APLC_008_PBO_103.
+  INCLUDE ZICG_PRG_APLC_008_PAI_104.
+  INCLUDE ZICG_PRG_APLC_008_PAI_106.
+  INCLUDE ZICG_PRG_APLC_008_class.
+
+  INCLUDE ZICG_PRG_APLC_008_F01.
+
+  START-OF-SELECTION.                                        "this line is new added
+
+  CALL SCREEN 107.
+*GUI Texts
+*----------------------------------------------------------
+* 001 --> LC Acceptance (MM)
+
+*Text elements
+*----------------------------------------------------------
+* E09 Please enter External LC Document No and LC Document Date
+* E10 Please enter Company Code
+* E11 Please enter Fiscal Year
+* E12 Please enter Business Area
+* E13 Please Enter Currency and LC Type
+* E14 Please enter Vendor and Material Description
+* E15 Please enter Last Shipment Date and Last Negotiation Date
+* E16 Please enter LC Bank Amount
+* E17 Please enter House Bank ID and Account ID
+* E18 LC Applied Amount and LC Real Amount are Empty
+* E19 Total Amount should not be Greater than LC Bank Amount
+* E20 LC Bank Amount and Total Value Can not be Zero
+
+
+*Messages
+*----------------------------------------------------------
+*
+* Message class: ZICG_APLC
+*036   Please fill up all fields
+*038   Error occured! Rolling back the transaction
+*039   LC already accepted against this Application
+*042   Data Successfully Modified !!!
+*
+* Message class: SY
+*002   &
+*499   & & & &
+*
+* Message class: YCH
+*002

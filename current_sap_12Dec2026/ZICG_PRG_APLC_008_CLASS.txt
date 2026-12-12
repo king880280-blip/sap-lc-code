@@ -1,0 +1,102 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_CLASS
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& CLASS CL_ALLOCATION_TYPE_LC DEFINITION
+*&---------------------------------------------------------------------*
+CLASS cl_allocation_type_lc DEFINITION.
+  PUBLIC SECTION.
+    METHODS : call_normal_allocation_lc,
+      call_amend_allocation_lc,
+      call_complete_allocation_lc.
+ENDCLASS.
+
+*&---------------------------------------------------------------------*
+*& CLASS CL_ALLOCATION_TYPE_LC IMPLEMENTATION
+*&---------------------------------------------------------------------*
+CLASS cl_allocation_type_lc IMPLEMENTATION.
+
+  METHOD call_normal_allocation_lc.
+    "For ZLCT01 - LC Creation
+    "This should open Screen 107 (ALV list) so user can select LC or create new
+    gv_lc_mode = c_new.
+    gv_lc_alloc_type = c_normal.
+    PERFORM reset_lc_alloc.
+    PERFORM get_user_release_level.
+    PERFORM fetch_min_max_rel_level_lc.
+    PERFORM other_release_level_lc.
+    CALL SCREEN 107.  "CHANGED FROM 100 TO 107
+  ENDMETHOD.
+
+  METHOD call_amend_allocation_lc.
+    "For ZLCT02 - LC Amendment
+    "Open Screen 107 to select LC for amendment
+    gv_lc_alloc_type = c_amend.
+    gv_lc_alloc_status = c_applied.
+    PERFORM reset_lc_alloc.
+    PERFORM get_user_release_level.
+    PERFORM fetch_min_max_rel_level_lc.
+    PERFORM other_release_level_lc.
+    CALL SCREEN 107.
+  ENDMETHOD.
+
+  METHOD call_complete_allocation_lc.
+    "For ZLCT03 - LC Closure
+    "Open Screen 107 to select LC for closure
+    CLEAR it_lc_rep.                    "this line is new added - force ALV rebuild for this allocation type
+    IF cl_alv IS NOT INITIAL.           "this block is new added - drop stale ALV instance from a prior ZLCT01/ZLCT02 visit
+      CALL METHOD cl_alv->free.
+      CLEAR cl_alv.
+    ENDIF.
+    IF cl_cont_alv IS NOT INITIAL.
+      CALL METHOD cl_cont_alv->free.
+      CLEAR cl_cont_alv.
+    ENDIF.
+    CLEAR wa_lc_sel.                    "this line is new added - wipe leftover selection fields from any prior screen 107 visit in this session
+
+    gv_lc_alloc_type = c_compl.
+    PERFORM reset_lc_alloc.
+    PERFORM get_release_level_lc.
+    PERFORM get_user_release_level.
+    PERFORM fetch_min_max_rel_level_lc.
+    PERFORM curr_release_level_lc.
+    PERFORM other_release_level_lc.
+
+    "Set correct status filter
+  "NEW
+gv_lc_alloc_status = c_live.
+*wa_lc_sel-lc_status = c_live.
+
+    CALL SCREEN 107.
+  ENDMETHOD.
+
+*  METHOD call_complete_allocation_lc.
+*    "For ZLCT03 - LC Closure
+*    "Open Screen 107 to select LC for closure
+*    gv_lc_alloc_type = c_compl.
+*    PERFORM reset_lc_alloc.
+*    PERFORM get_release_level_lc.
+*    PERFORM get_user_release_level.
+*    PERFORM fetch_min_max_rel_level_lc.
+*    PERFORM curr_release_level_lc.
+*    PERFORM other_release_level_lc.
+*
+*    "Set correct status filter
+*    IF gv_cur_lvl EQ c_fin_lvl.
+*      gv_lc_alloc_status = c_pend_apli.
+*      wa_lc_sel-lc_status = c_pend_apli.
+*    ELSEIF gv_prv_lvl IS INITIAL.
+*      gv_lc_alloc_status = c_live.
+*      wa_lc_sel-lc_status = c_live.
+*    ELSE.
+*      gv_lc_alloc_status = c_pend_appr.
+*      wa_lc_sel-lc_status = c_pend_appr.
+*    ENDIF.
+*
+*    CALL SCREEN 107.
+*  ENDMETHOD.
+
+ENDCLASS.
+
+DATA : gl_allocation_lc TYPE REF TO cl_allocation_type_lc.

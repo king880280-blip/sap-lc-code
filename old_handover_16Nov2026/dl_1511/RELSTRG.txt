@@ -1,0 +1,54 @@
+*----------------------------------------------------------------------*
+***INCLUDE LZLC_REL_STRGF01.
+*----------------------------------------------------------------------*
+*& Form ZZ_RELSTRG_CHK - SM30 save se pehle check (event 01)   "this form is new added - 14 Nov
+*& BG (ZIBS_BG_REL_STRG) jaisa: Company Code / Vertical dono khaali na
+*& hon, Min / Max level sahi hon (ZLC_REL_LVL mein ho).
+*&---------------------------------------------------------------------*
+FORM zz_relstrg_chk.
+  DATA: ls_rs  TYPE zlc_rel_strg,
+        lv_cnt TYPE i,
+        lv_txt TYPE string.
+
+  LOOP AT total.
+    CHECK <action> EQ neuer_eintrag OR <action> EQ aendern.
+    ls_rs = <vim_total_struc>.
+    CLEAR lv_txt.
+
+    IF ls_rs-bukrs IS INITIAL AND ls_rs-vertical IS INITIAL.
+      lv_txt = 'Enter Company Code or Vertical (or both)'.
+    ELSEIF ls_rs-min_rel_seq IS INITIAL OR ls_rs-max_rel_seq IS INITIAL.
+      lv_txt = |{ ls_rs-bukrs } / { ls_rs-vertical }: Min and Max Release Seq are mandatory|.
+    ELSEIF ls_rs-min_rel_seq GT ls_rs-max_rel_seq.
+      lv_txt = |{ ls_rs-bukrs } / { ls_rs-vertical }: Min Release Seq cannot be more than Max|.
+    ELSE.
+      SELECT COUNT(*) FROM zlc_rel_lvl INTO @lv_cnt
+        WHERE rel_seq EQ @ls_rs-min_rel_seq.
+      IF lv_cnt EQ 0.
+        lv_txt = |{ ls_rs-bukrs } / { ls_rs-vertical }: Level { ls_rs-min_rel_seq } does not exist in ZLC_REL_LVL|.
+      ELSEIF ls_rs-max_rel_seq NE '99'.
+        SELECT COUNT(*) FROM zlc_rel_lvl INTO @lv_cnt
+          WHERE rel_seq EQ @ls_rs-max_rel_seq.
+        IF lv_cnt EQ 0.
+          lv_txt = |{ ls_rs-bukrs } / { ls_rs-vertical }: Level { ls_rs-max_rel_seq } does not exist in ZLC_REL_LVL|.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+*   Vertical - bhara ho to master mein ho
+    IF lv_txt IS INITIAL AND ls_rs-vertical IS NOT INITIAL.
+      SELECT COUNT(*) FROM zibs_bg_vertical INTO @lv_cnt
+        WHERE zzvertical EQ @ls_rs-vertical.
+      IF lv_cnt EQ 0.
+        lv_txt = |Vertical { ls_rs-vertical } does not exist in ZIBS_BG_VERTICAL|.
+      ENDIF.
+    ENDIF.
+
+    IF lv_txt IS NOT INITIAL.
+      MESSAGE lv_txt TYPE 'S' DISPLAY LIKE 'E'.
+      vim_abort_saving = 'X'.
+      sy-subrc = 4.
+      EXIT.
+    ENDIF.
+  ENDLOOP.
+ENDFORM.                                                  "this form is new added - 14 Nov

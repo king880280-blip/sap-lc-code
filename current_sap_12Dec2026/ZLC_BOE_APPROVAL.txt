@@ -1,0 +1,3765 @@
+*&---------------------------------------------------------------------*
+*& Report ZLC_BOE_APPROVAL
+*&---------------------------------------------------------------------*
+*& Two-level BoE approval workflow: Checker (level 02) approves
+*& first, then Finance (level 99) approves and posts.
+*&
+*& The user's level is read from SU3 parameter ZZBG_REL (the same
+*& parameter already used by the BG module's release workflow), so
+*& no separate authorization table is needed for this report.
+*&
+*& No SE41 GUI Status is used. Double-click (&IC1) is built into the
+*& standard ALV toolbar, and the Approve/Reject/Create BoE choices
+*& are presented via POPUP_TO_CONFIRM (also a standard, built-in
+*& function module) - this keeps the report fully self-contained,
+*& with nothing to configure separately in Screen/Menu Painter.
+*&
+*& this block is new added - T-code ZBOE_AP ab sabke liye ek BoE list
+*& hai (LC ke ZLCT01 jaisa). Maker (ZZBOE_REL = 01) Create / Edit karta
+*& hai - ye ZICG_PRG_APLC_005 ko SUBMIT ... AND RETURN se chalate hain.
+*& Approver Approve / Reject, final level (Site) Post / Reject.
+*& GUI status ZBOE_LIST (SE41, STANDARD_FULLSCREEN ki copy) chahiye:
+*& ZCRE Create, ZEDT Edit, ZAPR Approve, ZREJ Reject, ZPST Post, ZREF Refresh.
+*&---------------------------------------------------------------------*
+REPORT zlc_boe_approval.
+
+TABLES: zlc_boe_req.
+CONSTANTS: c_maker_lvl TYPE numc2 VALUE '01'.   "this line is new added - starting point for the chain, not an approver
+
+CONSTANTS: c_site_post_lvl TYPE char2 VALUE '05'.   "this line is new added - site-poster's SU3 level
+
+TYPES: BEGIN OF ty_out.
+         INCLUDE STRUCTURE zlc_boe_req.
+TYPES:   name1           TYPE lfa1-name1,        "this line is new added - vendor name
+         status_text(20) TYPE c,             "this line is new added - readable status
+         lcdocno         TYPE zicg_ta_mmlcappl-lcdocno,    "this line is new added - External LC No
+         lcdocdt         TYPE zicg_ta_mmlcappl-lcdocdt,    "this line is new added - LC Start Date
+         lcrealamt       TYPE zicg_ta_mmlcappl-lcrealamt,  "this line is new added - LC Real Value
+         lc_bal          TYPE zicg_ta_mmlcappl-lcrealamt,  "this line is new added - LC Balance
+         hbk_name        TYPE t012t-text1,                 "this line is new added - Issuing Bank
+         ebeln           TYPE ekpo-ebeln,                  "this line is new added - PO No (first/multiple)
+         bill_cnt        TYPE i,                           "this line is new added - No. of Bills
+         att_cnt         TYPE i,                           "this line is new added - Attachments
+         site_name       TYPE t001w-name1,                 "this line is new added - Site Name
+         pend_with       TYPE char30,                      "this line is new added - kiske paas pending
+         last_act        TYPE char20,                      "this line is new added - last history action
+         last_by         TYPE zlc_boe_rel_hist-act_user,   "this line is new added
+         last_on         TYPE zlc_boe_rel_hist-act_date,   "this line is new added
+         rowcolor        TYPE char4,                       "this line is new added - row colour
+         light           TYPE c,                           "this line is new added - 1 laal, 2 peela, 3 hara
+*         cellcol         TYPE slis_t_specialcol_alv,       "this line is changed - OO ALV (LVC) ka type neeche
+         cellcol         TYPE lvc_t_scol,                  "this line is changed - sirf Status column ka rang (OO ALV)
+         box             TYPE c,                           "this line is new added - row select box
+         vertical        TYPE zicg_ta_mmlcappl-vertical,   "this line is new added - filter: LC ka Vertical
+         acc_amt         TYPE zlc_boe_req-totamt,          "this line is new added - 07.12.2026 Accepted Amount (BOE_ACC, khaali ho to TOTAMT)
+         dn_text         TYPE char20,                      "this line is new added - 06.12.2026 D18 Debit Note status
+       END OF ty_out.
+
+DATA: gt_req   TYPE TABLE OF ty_out,
+      gs_req   TYPE ty_out,
+      gt_itm   TYPE TABLE OF zlc_boe_req_itm,
+      gs_itm   TYPE zlc_boe_req_itm,
+      gv_level TYPE zboe_rel_lvl-rel_seq.    "this line is changed - was CHAR2, now matches REL_SEQ's NUMC2 type so it can be passed to CHECK_IF_FINAL / GET_NEXT_BOE_LEVEL
+
+* this block is new added - list ke liye
+DATA: gt_lvl        TYPE TABLE OF zboe_rel_lvl,       "saare levels (naam ke liye)
+      gv_is_final   TYPE zde_is_final,                "user ka level final (Site posting) hai?
+      gt_site_werks TYPE RANGE OF werks_d.            "Site user ke plants (ZBOE_SITE_USER)
+DATA: gv_is_site   TYPE c.                           "this line is new added - Step 3: user ZBOE_SITE_USER mein hai
+DATA: gv_300_act TYPE sy-ucomm.    "this line is new added - screen 300 par dabaya action button (ZAPR/ZREJ/ZPST/ZEDT)
+
+DATA: it_mail_id  TYPE TABLE OF zist_bg_9001,
+      wa_mail_id  TYPE zist_bg_9001,
+      gv_mail_sub TYPE so_obj_des,
+      it_body     TYPE soli_tab,
+      wa_body     TYPE soli,
+      amout       TYPE string.
+
+DATA: lt_pdf TYPE enh_version_management_hex_tb.   " this line changed - exact confirmed type
+
+CONTROLS: tc4 TYPE TABLEVIEW USING SCREEN 400.
+
+DATA: BEGIN OF t_attach OCCURS 0,
+        sel(1)    TYPE c,
+        rel_seq   TYPE zlc_boe_attach-rel_seq,
+        file_name TYPE zlc_boe_attach-file_name,
+      END OF t_attach.
+
+DATA: gv_att_bukrs    TYPE zlc_boe_attach-bukrs,
+      gv_att_lcintnum TYPE zlc_boe_attach-lcintnum,
+      gv_att_reqno    TYPE zlc_boe_attach-reqno,
+      gv_att_lines    TYPE i.
+
+* this block is changed - selection screen hataya (LC jaisa). T-code
+* chalate hi seedha list: Maker ko saari BoE, approver ko sirf apne
+* level ki pending, Site ko apne plant ki pending. Dhoondhna ho to ALV
+* Filter / Find. Company abhi fix 1000.
+*SELECTION-SCREEN BEGIN OF BLOCK b1 WITH FRAME TITLE TEXT-b01.
+*  PARAMETERS: p_bukrs TYPE zlc_boe_req-bukrs OBLIGATORY DEFAULT '1000'.
+*  SELECT-OPTIONS: s_lcnum FOR zlc_boe_req-lcintnum,
+*                  s_lifnr FOR zlc_boe_req-lifnr,
+*                  s_werks FOR zlc_boe_req-werks,
+*                  s_erdat FOR zlc_boe_req-erdat.
+*SELECTION-SCREEN END OF BLOCK b1.
+*SELECTION-SCREEN BEGIN OF BLOCK b2 WITH FRAME TITLE TEXT-b02.
+*  PARAMETERS: r_all  RADIOBUTTON GROUP st DEFAULT 'X',
+*              r_pend RADIOBUTTON GROUP st,
+*              r_post RADIOBUTTON GROUP st,
+*              r_rej  RADIOBUTTON GROUP st.
+*  PARAMETERS: p_mine AS CHECKBOX DEFAULT 'X'.
+*SELECTION-SCREEN END OF BLOCK b2.
+*INITIALIZATION.
+*  GET PARAMETER ID 'ZZBOE_REL' FIELD gv_level.
+*  IF gv_level = c_maker_lvl.
+*    CLEAR p_mine.
+*  ENDIF.
+
+DATA: p_bukrs TYPE zlc_boe_req-bukrs VALUE '1000'.   "this line is new added - pehle selection screen par tha
+
+* this block is new added - BoE list LC (ZLCT01) jaisi: upar filter block
+* (Search / Reset), neeche ALV (docking container, OO ALV). Selection
+* screen 1100 hai, isliye SE51 / SE41 mein kuch banana nahi padta.
+* Toolbar: FC01 Create BoE, FC02 Edit, FC03 Approve, FC04 Reject, FC05 Post
+* (role ke hisaab se sirf apne buttons). Role scope (Maker / approver /
+* Site) pehle jaisa FETCH_LIST mein; filter usi list ke andar lagta hai.
+TABLES: sscrfields.
+TYPE-POOLS: icon, vrm.
+DATA: gv_f_lcdoc TYPE zicg_ta_mmlcappl-lcdocno,
+      gv_f_vert  TYPE zicg_ta_mmlcappl-vertical,
+      gv_f_ebeln TYPE ekpo-ebeln.
+DATA: gv_keep_msg TYPE c.                                "X = refresh par count message mat do (action ka message rahe)
+DATA: gt_all  TYPE TABLE OF ty_out,                      "role scope ke baad, filter se pehle
+      go_dock TYPE REF TO cl_gui_docking_container,
+      go_grid TYPE REF TO cl_gui_alv_grid.
+
+*SELECTION-SCREEN BEGIN OF SCREEN 1100 TITLE t_scr.
+*SELECTION-SCREEN FUNCTION KEY 1.
+*SELECTION-SCREEN FUNCTION KEY 2.
+*SELECTION-SCREEN FUNCTION KEY 3.
+*SELECTION-SCREEN FUNCTION KEY 4.
+*SELECTION-SCREEN FUNCTION KEY 5.
+*SELECTION-SCREEN BEGIN OF BLOCK bf WITH FRAME TITLE t_frm.
+** this block is changed - LC (ZLCT01) jaisa saaf layout: 2 column, har
+** label / field ek seedh mein, sab single field (From / To alag), jahan
+** ho sake dropdown (Company, Vertical, Plant, Fiscal Year, Status, Pending With)
+** this block is changed - 06.12.2026: LC list (ZLCT01) jaisa 3 column
+** compact filter (pehle 2 column, 9 line). Same fields, sirf layout.
+** Col 1 label 1 / field 15, Col 2 label 29 / field 43, Col 3 label 57 / field 71
+*SELECTION-SCREEN BEGIN OF LINE.
+*SELECTION-SCREEN COMMENT 1(13) c_reqf FOR FIELD p_reqf.
+*SELECTION-SCREEN POSITION 15.
+*PARAMETERS p_reqf TYPE zlc_boe_req-reqno VISIBLE LENGTH 12.
+*SELECTION-SCREEN COMMENT 29(13) c_reqt FOR FIELD p_reqt.
+*SELECTION-SCREEN POSITION 43.
+*PARAMETERS p_reqt TYPE zlc_boe_req-reqno VISIBLE LENGTH 12.
+*SELECTION-SCREEN COMMENT 57(13) c_ccode FOR FIELD p_ccode.
+*SELECTION-SCREEN POSITION 71.
+*PARAMETERS p_ccode TYPE zlc_boe_req-bukrs AS LISTBOX VISIBLE LENGTH 12.
+*SELECTION-SCREEN END OF LINE.
+*SELECTION-SCREEN BEGIN OF LINE.
+*SELECTION-SCREEN COMMENT 1(13) c_boef FOR FIELD p_boef.
+*SELECTION-SCREEN POSITION 15.
+*PARAMETERS p_boef TYPE zlc_boe_req-boedt.
+*SELECTION-SCREEN COMMENT 29(13) c_boet FOR FIELD p_boet.
+*SELECTION-SCREEN POSITION 43.
+*PARAMETERS p_boet TYPE zlc_boe_req-boedt.
+*SELECTION-SCREEN COMMENT 57(13) c_vert FOR FIELD p_vert.
+*SELECTION-SCREEN POSITION 71.
+*PARAMETERS p_vert TYPE zicg_ta_mmlcappl-vertical AS LISTBOX VISIBLE LENGTH 12.
+*SELECTION-SCREEN END OF LINE.
+*SELECTION-SCREEN BEGIN OF LINE.
+*SELECTION-SCREEN COMMENT 1(13) c_crf FOR FIELD p_crf.
+*SELECTION-SCREEN POSITION 15.
+*PARAMETERS p_crf TYPE zlc_boe_req-erdat.
+*SELECTION-SCREEN COMMENT 29(13) c_crt FOR FIELD p_crt.
+*SELECTION-SCREEN POSITION 43.
+*PARAMETERS p_crt TYPE zlc_boe_req-erdat.
+*SELECTION-SCREEN COMMENT 57(13) c_werks FOR FIELD p_werks.
+*SELECTION-SCREEN POSITION 71.
+*PARAMETERS p_werks TYPE zlc_boe_req-werks AS LISTBOX VISIBLE LENGTH 12.
+*SELECTION-SCREEN END OF LINE.
+*SELECTION-SCREEN BEGIN OF LINE.
+*SELECTION-SCREEN COMMENT 1(13) c_lcnum FOR FIELD p_lcnum.
+*SELECTION-SCREEN POSITION 15.
+*PARAMETERS p_lcnum TYPE zlc_boe_req-lcintnum VISIBLE LENGTH 12.
+*SELECTION-SCREEN COMMENT 29(13) c_lcdoc FOR FIELD p_lcdoc.
+*SELECTION-SCREEN POSITION 43.
+*PARAMETERS p_lcdoc TYPE zicg_ta_mmlcappl-lcdocno VISIBLE LENGTH 12.
+*SELECTION-SCREEN COMMENT 57(13) c_gjahr FOR FIELD p_gjahr.
+*SELECTION-SCREEN POSITION 71.
+*PARAMETERS p_gjahr TYPE zlc_boe_req-gjahr AS LISTBOX VISIBLE LENGTH 12.
+*SELECTION-SCREEN END OF LINE.
+*SELECTION-SCREEN BEGIN OF LINE.
+*SELECTION-SCREEN COMMENT 1(13) c_lifnr FOR FIELD p_lifnr.
+*SELECTION-SCREEN POSITION 15.
+*PARAMETERS p_lifnr TYPE lfa1-lifnr VISIBLE LENGTH 12.
+*SELECTION-SCREEN COMMENT 29(13) c_ebeln FOR FIELD p_ebeln.
+*SELECTION-SCREEN POSITION 43.
+*PARAMETERS p_ebeln TYPE ekpo-ebeln VISIBLE LENGTH 12.
+*SELECTION-SCREEN COMMENT 57(13) c_stat FOR FIELD p_stat.
+*SELECTION-SCREEN POSITION 71.
+*PARAMETERS p_stat TYPE char2 AS LISTBOX VISIBLE LENGTH 12.
+*SELECTION-SCREEN END OF LINE.
+*SELECTION-SCREEN BEGIN OF LINE.
+*SELECTION-SCREEN COMMENT 1(13) c_pend FOR FIELD p_pend.
+*SELECTION-SCREEN POSITION 15.
+*PARAMETERS p_pend TYPE zboe_rel_lvl-rel_seq AS LISTBOX VISIBLE LENGTH 12.
+*SELECTION-SCREEN PUSHBUTTON 43(12) b_srch USER-COMMAND zsrc.
+*SELECTION-SCREEN PUSHBUTTON 71(12) b_rst  USER-COMMAND zrst.
+*SELECTION-SCREEN END OF LINE.
+*SELECTION-SCREEN END OF BLOCK bf.
+*SELECTION-SCREEN END OF SCREEN 1100.
+* this block is new added - 06.12.2026: filter ab normal screen 500 (SE80) par,
+* selection screen 1100 max ~80 column hi chauda ho sakta tha. Naam wahi
+* rakhe (P_...) taaki APPLY_FILTERS / SET_LIST_VALUES / Reset same chalein.
+DATA: p_reqf  TYPE zlc_boe_req-reqno,
+      p_reqt  TYPE zlc_boe_req-reqno,
+      p_ccode TYPE zlc_boe_req-bukrs,
+      p_boef  TYPE zlc_boe_req-boedt,
+      p_boet  TYPE zlc_boe_req-boedt,
+      p_vert  TYPE zicg_ta_mmlcappl-vertical,
+      p_crf   TYPE zlc_boe_req-erdat,
+      p_crt   TYPE zlc_boe_req-erdat,
+      p_werks TYPE zlc_boe_req-werks,
+      p_lcnum TYPE zlc_boe_req-lcintnum,
+      p_lcdoc TYPE zicg_ta_mmlcappl-lcdocno,
+      p_gjahr TYPE zlc_boe_req-gjahr,
+      p_lifnr TYPE lfa1-lifnr,
+      p_ebeln TYPE ekpo-ebeln,
+      p_stat  TYPE char2,
+      p_pend  TYPE zboe_rel_lvl-rel_seq,
+      b_srch  TYPE c LENGTH 18,              "screen 500 Search button text (icon + text)
+      b_rst   TYPE c LENGTH 18.              "screen 500 Reset button text
+
+CLASS lcl_evt DEFINITION.                 "this class is new added - ALV double click / hotspot
+  PUBLIC SECTION.
+    CLASS-METHODS: on_dbl FOR EVENT double_click  OF cl_gui_alv_grid IMPORTING e_row,
+                   on_hot FOR EVENT hotspot_click OF cl_gui_alv_grid IMPORTING e_row_id,
+                   on_tb  FOR EVENT toolbar       OF cl_gui_alv_grid IMPORTING e_object,   "this line is new added - Office Note button
+                   on_uc  FOR EVENT user_command  OF cl_gui_alv_grid IMPORTING e_ucomm.    "this line is new added
+ENDCLASS.
+
+INITIALIZATION.                           "this block is new added - filter labels   "06.12.2026: labels ab screen 500 par static text
+*  t_scr   = 'BoE Requests'.
+*  t_frm   = 'Search BoE'.
+*  c_reqf  = 'Req. No From'.        "this line is changed - 06.12.2026 3 column, label 13 char
+*  c_reqt  = 'Req. No To'.          "this line is changed
+*  c_boef  = 'BoE Date From'.
+*  c_boet  = 'BoE Date To'.
+*  c_crf   = 'Created From'.        "this line is changed
+*  c_crt   = 'Created To'.          "this line is changed
+*  c_ccode = 'Company Code'.
+*  c_vert  = 'Vertical'.
+*  c_werks = 'Site (Plant)'.
+*  c_gjahr = 'Fiscal Year'.
+*  c_stat  = 'Status'.
+*  c_pend  = 'Pending With'.
+*  c_lcnum = 'LC Number'.
+*  c_lcdoc = 'Ext. LC No'.          "this line is changed
+*  c_lifnr = 'Vendor Code'.
+*  c_ebeln = 'PO Number'.
+  b_srch  = |{ icon_search } Search|.
+  b_rst   = |{ icon_refresh } Reset|.
+
+* this block is changed - 06.12.2026: screen 1100 hata, ab screen 500 PBO / PAI (STATUS_0500 / USER_COMMAND_0500)
+*AT SELECTION-SCREEN OUTPUT.               "this block is new added
+*  IF sy-dynnr = '1100'.
+*    PERFORM set_list_values.
+*    PERFORM set_functions.
+*    PERFORM build_grid.
+*  ENDIF.
+*
+*AT SELECTION-SCREEN.                      "this block is new added - Search / Reset / buttons
+*  IF sy-dynnr = '1100'.
+*    PERFORM sel_user_command USING sscrfields-ucomm.
+*  ENDIF.
+
+START-OF-SELECTION.
+
+  PERFORM check_authority.
+  PERFORM load_levels.                 "this line is new added
+*  PERFORM fetch_list.                  "this line is changed - ab RELOAD_LIST (fetch + filter)
+  PERFORM reload_list.                 "this line is new added
+
+* this line is removed - list khaali ho tab bhi dikhe (Maker ko Create button chahiye)
+*  IF gt_req IS INITIAL.
+*    MESSAGE 'No pending BoE requests were found for your approval level.' TYPE 'S'.
+*    EXIT.
+*  ENDIF.
+
+* this block is new added - approver ke paas kuch pending na ho to batao
+  IF gt_req IS INITIAL AND gv_level <> c_maker_lvl.
+    MESSAGE 'No BoE requests are pending with you.' TYPE 'S'.
+  ENDIF.
+
+*  PERFORM show_alv.                    "this line is changed - ab filter screen 1100 + OO ALV
+* this block is new added - F8 (Execute) ke baad bhi screen par hi raho; Back = bahar
+*  DO.
+*    CALL SELECTION-SCREEN 1100.
+*    IF sy-subrc <> 0.
+*      EXIT.
+*    ENDIF.
+*  ENDDO.
+* this line is new added - 06.12.2026: filter ab normal screen 500 (SE80), poori width
+  CALL SCREEN 500.
+
+FORM check_authority.                  "this FORM is changed - Step 3: level ZLC_USR_VERT se (SU3 ZZBOE_REL sirf DEV/QAS test)
+
+  DATA: lt_lvl TYPE TABLE OF zboe_rel_lvl,
+        ls_lvl TYPE zboe_rel_lvl.
+
+*  GET PARAMETER ID 'ZZBOE_REL' FIELD gv_level.          "this line is removed - ab ZBR_USER_LEVEL
+  PERFORM zbr_user_level CHANGING gv_level gv_is_site.
+
+* sirf site user (ZBOE_SITE_USER), approver level nahi - final (Site) level
+  IF gv_level IS INITIAL AND gv_is_site = 'X'.
+    SELECT * FROM zboe_rel_lvl INTO TABLE lt_lvl WHERE is_final = 'X'.
+    READ TABLE lt_lvl INTO ls_lvl INDEX 1.
+    IF sy-subrc = 0.
+      gv_level = ls_lvl-rel_seq.
+    ENDIF.
+  ENDIF.
+
+  IF gv_level IS INITIAL.
+    MESSAGE 'User not maintained in ZLC_USR_VERT / ZBOE_SITE_USER. Contact Admin.' TYPE 'E'.
+  ENDIF.
+
+  SELECT * FROM zboe_rel_lvl INTO TABLE lt_lvl.
+  READ TABLE lt_lvl WITH KEY rel_seq = gv_level TRANSPORTING NO FIELDS.
+  IF sy-subrc <> 0.
+    MESSAGE |Your level { gv_level } is not maintained in ZBOE_REL_LVL. Contact SAP team.| TYPE 'E'.
+  ENDIF.
+
+ENDFORM.
+*&---------------------------------------------------------------------*
+*&  Form  CHECK_AUTHORITY
+*&  Reads SU3 parameter ZZBG_REL to determine the user's approval
+*&  level (02 = Checker, 99 = Finance). Terminates with an error if
+*&  the parameter is not maintained or the level is not recognised.
+*&---------------------------------------------------------------------*
+FORM check_if_final USING p_lvl TYPE zboe_rel_lvl-rel_seq
+                  CHANGING p_is_final TYPE zde_is_final.
+
+  DATA: ls_lvl TYPE zboe_rel_lvl.
+
+  CLEAR p_is_final.
+  SELECT SINGLE * FROM zboe_rel_lvl INTO ls_lvl WHERE rel_seq = p_lvl.
+  IF sy-subrc = 0.
+    p_is_final = ls_lvl-is_final.
+  ENDIF.
+
+ENDFORM.
+FORM get_next_boe_level USING p_cur_lvl    TYPE zboe_rel_lvl-rel_seq
+                       CHANGING p_next_lvl TYPE zboe_rel_lvl-rel_seq.
+
+  DATA: lt_lvl TYPE TABLE OF zboe_rel_lvl,
+        ls_cur TYPE zboe_rel_lvl,
+        lv_idx TYPE sy-tabix.
+
+  CLEAR p_next_lvl.
+
+  SELECT * FROM zboe_rel_lvl INTO TABLE lt_lvl.
+  SORT lt_lvl BY zstep.
+
+  READ TABLE lt_lvl INTO ls_cur WITH KEY rel_seq = p_cur_lvl.
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  lv_idx = sy-tabix + 1.
+  READ TABLE lt_lvl INTO ls_cur INDEX lv_idx.
+  IF sy-subrc = 0.
+    p_next_lvl = ls_cur-rel_seq.
+  ENDIF.
+
+ENDFORM.
+
+*FORM check_authority.
+*
+**  GET PARAMETER ID 'ZZBG_REL' FIELD gv_level.
+*  GET PARAMETER ID 'ZZBOE_REL' FIELD gv_level.
+*
+*  IF gv_level IS INITIAL.
+**    MESSAGE 'Parameter ZZBG_REL is not maintained in your user profile (SU3).' TYPE 'E'.
+*    MESSAGE 'Parameter ZZBOE_REL is not maintained in your user profile (SU3).' TYPE 'E'.
+*  ENDIF.
+*
+*  IF gv_level <> '02' AND gv_level <> '99'.
+*    MESSAGE 'You are not authorized to approve BoE requests.' TYPE 'E'.
+*  ENDIF.
+*
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  FETCH_PENDING
+*&  Selects the requests relevant to the current user's level:
+*&  02 (Checker) sees status 01 (Pending Checker)
+*&  99 (Finance) sees status 02 (Pending Finance)
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+*&  Form  FETCH_PENDING
+*&  Selects the requests relevant to the current user's level:
+*&  02 (Checker) sees status 01 (Pending Checker)
+*&  99 (Finance) sees status 02 (Pending Finance)
+*&---------------------------------------------------------------------*
+FORM fetch_list.                       "this FORM is changed - pehle FETCH_PENDING; ab saari BoE + filter
+
+  DATA: lv_is_final   TYPE zde_is_final,
+        lt_werks_flat TYPE TABLE OF werks_d,
+        lt_site_werks TYPE RANGE OF werks_d,
+        ls_site_werks LIKE LINE OF lt_site_werks.
+  DATA: lv_vert_sc TYPE zicg_ta_mmlcappl-vertical,      "this line is new added - Step 3
+        lv_ok_sc   TYPE c.                              "this line is new added
+
+  REFRESH gt_req.
+* this line is changed - Step 3: Company 1000 hardcode hataya, scope ZLC_USR_VERT se
+  SELECT * FROM zlc_boe_req INTO CORRESPONDING FIELDS OF TABLE gt_req.
+*    WHERE bukrs = p_bukrs.
+
+* this block is new added - Step 3: sirf apni Company + Vertical ki BoE
+* (BoE ke LC ka Vertical). Site user ko plant se (neeche).
+  IF gv_is_final <> 'X'.
+    LOOP AT gt_req ASSIGNING FIELD-SYMBOL(<fs_sc>).
+      PERFORM zbr_lc_vertical USING <fs_sc>-bukrs <fs_sc>-lcintnum CHANGING lv_vert_sc.
+      PERFORM zbr_in_scope USING <fs_sc>-bukrs lv_vert_sc CHANGING lv_ok_sc.
+      IF lv_ok_sc IS INITIAL.
+        <fs_sc>-box = 'D'.
+      ENDIF.
+    ENDLOOP.
+    DELETE gt_req WHERE box = 'D'.
+  ENDIF.
+
+* this block is changed - selection screen ke filter hataye. Ab role se:
+* Maker (01) = saari BoE; approver = status 01 aur apna level;
+* Site (final) = apna level + apne plant
+  IF gv_level <> c_maker_lvl.
+*    DELETE gt_req WHERE status <> '01' OR rel_seq <> gv_level.   "this line is changed - 07.12.2026 D18
+* Site ko posted BoE (03) bhi dikhe jiska Debit Note pending hai (Link DN ke liye)
+    IF gv_is_final = 'X'.
+      DELETE gt_req WHERE NOT ( ( status = '01' AND rel_seq = gv_level )
+                             OR ( status = '03' AND dn_stat = 'P' ) ).
+    ELSE.
+      DELETE gt_req WHERE status <> '01' OR rel_seq <> gv_level.
+    ENDIF.
+    IF gv_is_final = 'X'.
+      IF gt_site_werks IS INITIAL.
+        REFRESH gt_req.
+        MESSAGE 'You are not mapped to any plant for BoE posting (ZBOE_SITE_USER).' TYPE 'S'.
+      ELSE.
+        DELETE gt_req WHERE werks NOT IN gt_site_werks.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+
+* this block is removed - purana selection (sirf apne level ke pending), upar naya hai
+
+*  PERFORM check_if_final USING gv_level CHANGING lv_is_final.
+
+*  IF lv_is_final = 'X'.
+*    "this block is new added - final level = posting role, filtered by plant
+*    SELECT werks FROM zboe_site_user INTO TABLE lt_werks_flat
+*      WHERE uname = sy-uname.
+
+*    IF lt_werks_flat IS INITIAL.
+*      MESSAGE 'You are not mapped to any plant for BoE posting.' TYPE 'S'.
+*      RETURN.
+*    ENDIF.
+
+*    LOOP AT lt_werks_flat INTO DATA(lv_w).
+*      CLEAR ls_site_werks.
+*      ls_site_werks-sign   = 'I'.
+*      ls_site_werks-option = 'EQ'.
+*      ls_site_werks-low    = lv_w.
+*      APPEND ls_site_werks TO lt_site_werks.
+*    ENDLOOP.
+
+*    SELECT * FROM zlc_boe_req INTO TABLE gt_req
+*      WHERE bukrs = p_bukrs AND status = '01'
+*        AND rel_seq = gv_level AND werks IN lt_site_werks.
+*  ELSE.
+*    "this line is new added - generic, no hardcoded level values
+*    SELECT * FROM zlc_boe_req INTO TABLE gt_req
+*      WHERE bukrs = p_bukrs AND status = '01' AND rel_seq = gv_level.
+*  ENDIF.
+
+  " --- enrichment loop: bilkul jaisa purana tha, kuch change nahi ---
+  LOOP AT gt_req ASSIGNING FIELD-SYMBOL(<fs_req>).
+    SELECT SINGLE name1 FROM lfa1 INTO <fs_req>-name1
+      WHERE lifnr = <fs_req>-lifnr.
+
+    CASE <fs_req>-status.
+      WHEN '01'. <fs_req>-status_text = 'Pending Approval'.   "this line is changed - generic text, level-specific naam ALV mein REL_NAME se aayega
+      WHEN '03'. <fs_req>-status_text = 'Posted'.
+      WHEN '04'. <fs_req>-status_text = 'Rejected'.
+      WHEN '02'. <fs_req>-status_text = 'Pending (old)'.      "this line is new added - purane flow ka Pending Finance
+      WHEN '00'. <fs_req>-status_text = 'Draft'.              "this line is new added - 28.11.2026
+      WHEN OTHERS. <fs_req>-status_text = 'Unknown'.
+    ENDCASE.
+
+*   this block is new added - Pending With, colour, last action
+    DATA: ls_lvl_n TYPE zboe_rel_lvl,
+          lv_act   TYPE zlc_boe_rel_hist-action.
+    CASE <fs_req>-status.
+      WHEN '01'.
+        READ TABLE gt_lvl INTO ls_lvl_n WITH KEY rel_seq = <fs_req>-rel_seq.
+        IF sy-subrc = 0 AND <fs_req>-rel_seq <> c_maker_lvl.
+          <fs_req>-pend_with = ls_lvl_n-rel_name.
+        ELSE.
+          <fs_req>-pend_with = 'Level not set'.   "this line is changed - REL_SEQ master mein nahi (jaise 00)
+        ENDIF.
+        <fs_req>-rowcolor = 'C300'.          "peela
+        <fs_req>-light    = '2'.             "this line is new added
+      WHEN '02'.                             "this block is new added - purana status
+        <fs_req>-pend_with = 'Finance (old flow)'.
+        <fs_req>-rowcolor = 'C300'.
+        <fs_req>-light    = '2'.             "this line is new added
+      WHEN '03'.
+        <fs_req>-rowcolor = 'C500'.          "hara
+        <fs_req>-light    = '3'.             "this line is new added
+      WHEN '04'.
+        <fs_req>-pend_with = 'Maker (Rejected)'.
+        <fs_req>-rowcolor = 'C600'.          "laal
+        <fs_req>-light    = '1'.             "this line is new added
+      WHEN '00'.                             "this block is new added - 28.11.2026 Draft
+        <fs_req>-pend_with = 'Maker (Draft)'.
+        <fs_req>-light    = '2'.
+    ENDCASE.
+
+*   this block is new added - sirf Status column rangeen (poori row nahi)
+*    DATA: ls_cellcol TYPE slis_specialcol_alv.     "this line is changed - OO ALV type
+    DATA: ls_cellcol TYPE lvc_s_scol.
+    REFRESH <fs_req>-cellcol.
+    IF <fs_req>-light IS NOT INITIAL.
+      CLEAR ls_cellcol.
+*      ls_cellcol-fieldname = 'STATUS_TEXT'.        "this line is changed - LVC mein FNAME
+      ls_cellcol-fname = 'STATUS_TEXT'.
+      CASE <fs_req>-light.
+        WHEN '1'. ls_cellcol-color-col = 6.   "laal
+        WHEN '2'. ls_cellcol-color-col = 3.   "peela
+        WHEN '3'. ls_cellcol-color-col = 5.   "hara
+      ENDCASE.
+      ls_cellcol-color-int = 1.
+      APPEND ls_cellcol TO <fs_req>-cellcol.
+    ENDIF.
+
+    CLEAR lv_act.
+    SELECT action act_user act_date UP TO 1 ROWS FROM zlc_boe_rel_hist
+      INTO (lv_act, <fs_req>-last_by, <fs_req>-last_on)
+      WHERE bukrs    = <fs_req>-bukrs
+        AND lcintnum = <fs_req>-lcintnum
+        AND reqno    = <fs_req>-reqno
+      ORDER BY seqno DESCENDING.
+    ENDSELECT.
+    CASE lv_act.
+      WHEN 'SB'. <fs_req>-last_act = 'Submitted'.
+      WHEN 'RS'. <fs_req>-last_act = 'Resubmitted'.
+      WHEN 'DR'. <fs_req>-last_act = 'Draft Saved'.          "this line is new added - 28.11.2026
+      WHEN 'CH'. <fs_req>-last_act = 'Approved'.
+      WHEN 'AP'. <fs_req>-last_act = 'Finance Approved'.
+      WHEN 'PO'. <fs_req>-last_act = 'Posted'.
+      WHEN 'RJ'. <fs_req>-last_act = 'Rejected'.
+      WHEN 'DN'. <fs_req>-last_act = 'DN Linked'.            "this line is new added - 06.12.2026 D18
+      WHEN OTHERS. <fs_req>-last_act = lv_act.
+    ENDCASE.
+
+* this block is new added - 06.12.2026 D18: Debit Note column
+    CASE <fs_req>-dn_stat.
+      WHEN 'P'.
+        IF <fs_req>-dn_waive_by IS INITIAL.
+          <fs_req>-dn_text = 'Pending'.
+        ELSE.
+          <fs_req>-dn_text = 'Pending (waived)'.
+        ENDIF.
+      WHEN 'L'.
+        <fs_req>-dn_text = 'Linked later'.
+      WHEN OTHERS.
+        CLEAR <fs_req>-dn_text.
+    ENDCASE.
+
+    DATA: lv_hbkid TYPE zicg_ta_mmlcappl-hbkid,
+          lv_ver_p TYPE zicg_ta_mmlcappl-versb.        "this line is new added
+    CLEAR: lv_hbkid, lv_ver_p.
+* this block is changed - LATEST LC version hi padho (amendment ke baad purana amount nahi)
+    SELECT MAX( versb ) FROM zicg_ta_mmlcappl INTO lv_ver_p
+      WHERE bukrs = <fs_req>-bukrs AND lcintnum = <fs_req>-lcintnum.
+    SELECT SINGLE lcdocno lcdocdt lcrealamt hbkid
+      FROM zicg_ta_mmlcappl
+      INTO (<fs_req>-lcdocno, <fs_req>-lcdocdt, <fs_req>-lcrealamt, lv_hbkid)
+      WHERE bukrs = <fs_req>-bukrs AND lcintnum = <fs_req>-lcintnum
+        AND versb = lv_ver_p.
+
+    IF lv_hbkid IS NOT INITIAL.
+      SELECT SINGLE text1 FROM t012t INTO <fs_req>-hbk_name
+        WHERE spras = sy-langu AND bukrs = <fs_req>-bukrs AND hbkid = lv_hbkid.
+    ENDIF.
+
+    DATA: lv_used_l TYPE zlc_boe_req-totamt.
+    CLEAR lv_used_l.
+*    SELECT SUM( totamt ) FROM zlc_boe_req INTO lv_used_l           "this line is changed - 28.11.2026
+*      WHERE bukrs = <fs_req>-bukrs AND lcintnum = <fs_req>-lcintnum AND status <> '04'.
+    PERFORM zbr_lc_used USING <fs_req>-bukrs <fs_req>-lcintnum CHANGING lv_used_l.   "this line is new added - BOE_ACC
+    <fs_req>-lc_bal = <fs_req>-lcrealamt - lv_used_l.
+
+* this block is new added - 07.12.2026: Accepted Amount (jo approve/post hoga)
+    IF <fs_req>-boe_acc IS NOT INITIAL.
+      <fs_req>-acc_amt = <fs_req>-boe_acc.
+    ELSE.
+      <fs_req>-acc_amt = <fs_req>-totamt.
+    ENDIF.
+
+    SELECT COUNT(*) FROM zlc_boe_req_itm INTO <fs_req>-bill_cnt
+      WHERE bukrs = <fs_req>-bukrs AND lcintnum = <fs_req>-lcintnum AND reqno = <fs_req>-reqno.
+
+    SELECT ebeln UP TO 1 ROWS FROM zlc_boe_req_itm INTO <fs_req>-ebeln
+      WHERE bukrs = <fs_req>-bukrs AND lcintnum = <fs_req>-lcintnum AND reqno = <fs_req>-reqno
+      ORDER BY zeile.
+    ENDSELECT.
+
+    DATA: lv_werks TYPE ekpo-werks.
+    CLEAR lv_werks.
+    IF <fs_req>-ebeln IS NOT INITIAL.
+      SELECT werks UP TO 1 ROWS FROM ekpo INTO lv_werks
+        WHERE ebeln = <fs_req>-ebeln AND loekz = space ORDER BY ebelp.
+      ENDSELECT.
+      IF lv_werks IS NOT INITIAL.
+        SELECT SINGLE name1 FROM t001w INTO <fs_req>-site_name WHERE werks = lv_werks.
+      ENDIF.
+    ENDIF.
+
+    SELECT COUNT(*) FROM zlc_boe_attach INTO <fs_req>-att_cnt
+      WHERE bukrs = <fs_req>-bukrs AND lcintnum = <fs_req>-lcintnum
+        AND reqno = <fs_req>-reqno AND del = space.
+
+    PERFORM zbr_lc_vertical USING <fs_req>-bukrs <fs_req>-lcintnum   "this line is new added - filter / column Vertical
+                            CHANGING <fs_req>-vertical.
+  ENDLOOP.
+
+
+* this block is new added - nayi request sabse upar (Create date, Req No)
+  SORT gt_req BY erdat DESCENDING reqno DESCENDING.
+ENDFORM.
+
+*&  Displays the pending requests using the standard ALV toolbar -
+*&  no custom PF-STATUS is set, since double-click is all that is
+*&  needed to drive the approval flow.
+*&---------------------------------------------------------------------*
+FORM show_alv.
+
+  DATA: lt_fcat TYPE slis_t_fieldcat_alv,
+        ls_fcat TYPE slis_fieldcat_alv.
+
+  CALL FUNCTION 'REUSE_ALV_FIELDCATALOG_MERGE'
+    EXPORTING
+      i_structure_name = 'ZLC_BOE_REQ'
+    CHANGING
+      ct_fieldcat      = lt_fcat.
+
+* this block is new added - REQNO's data element has no seltext
+* maintained in SE11, so the ALV shows a blank header. Fix it here.
+  READ TABLE lt_fcat WITH KEY fieldname = 'REQNO' TRANSPORTING NO FIELDS.
+  IF sy-subrc = 0.
+    READ TABLE lt_fcat ASSIGNING FIELD-SYMBOL(<fs_reqno>) WITH KEY fieldname = 'REQNO'.
+    <fs_reqno>-seltext_l = 'Request No.'.
+    <fs_reqno>-seltext_m = 'Request No.'.
+    <fs_reqno>-seltext_s = 'Req.No'.
+    <fs_reqno>-reptext_ddic = 'Request No.'.
+*   this line is new added - Fiori (WebGUI) / mobile par touch se
+*   DOUBLE_CLICK nahi aata; hotspot single tap par &IC1 deta hai (LC jaisa)
+    <fs_reqno>-hotspot      = 'X'.
+  ENDIF.
+
+* this block is new added - REJ_REASON ka header bhi khaali aata tha
+  READ TABLE lt_fcat ASSIGNING FIELD-SYMBOL(<fs_rej>) WITH KEY fieldname = 'REJ_REASON'.
+  IF sy-subrc = 0.
+    <fs_rej>-seltext_l    = 'Reject Reason'.
+    <fs_rej>-seltext_m    = 'Reject Reason'.
+    <fs_rej>-seltext_s    = 'Rej.Reason'.
+    <fs_rej>-reptext_ddic = 'Reject Reason'.
+    <fs_rej>-ddictxt      = 'L'.
+  ENDIF.
+
+* this block is new added - CR-3: ZFBDT ka DDIC text "Baseline Date" hai,
+* yahan ye LC usance wali due date hai
+  READ TABLE lt_fcat ASSIGNING FIELD-SYMBOL(<fs_due>) WITH KEY fieldname = 'ZFBDT'.
+  IF sy-subrc = 0.
+    <fs_due>-seltext_l    = 'Due Date'.
+    <fs_due>-seltext_m    = 'Due Date'.
+    <fs_due>-seltext_s    = 'Due Date'.
+    <fs_due>-reptext_ddic = 'Due Date'.
+    <fs_due>-ddictxt      = 'L'.
+  ENDIF.
+
+* this block is new added - manual entries for the 2 fields that
+* aren't in ZLC_BOE_REQ structure (added via TY_OUT in TOP)
+  CLEAR ls_fcat.
+  ls_fcat-fieldname = 'NAME1'.
+  ls_fcat-seltext_m = 'Vendor Name'.
+  ls_fcat-seltext_l = 'Vendor Name'.
+  ls_fcat-outputlen = 25.
+  READ TABLE lt_fcat WITH KEY fieldname = 'LIFNR' TRANSPORTING NO FIELDS.
+  IF sy-subrc = 0.
+    INSERT ls_fcat INTO lt_fcat INDEX sy-tabix.
+  ELSE.
+    APPEND ls_fcat TO lt_fcat.
+  ENDIF.
+
+* this block is new added - Office Note ke extra columns
+  DEFINE add_col.
+    CLEAR ls_fcat.
+    ls_fcat-fieldname = &1.
+    ls_fcat-seltext_m = &2.
+    ls_fcat-seltext_l = &2.
+    ls_fcat-outputlen = &3.
+    APPEND ls_fcat TO lt_fcat.
+  END-OF-DEFINITION.
+
+  add_col: 'STATUS_TEXT' 'Status'         16,        "this line is new added - pehle sirf colour tha
+          'LCDOCNO'   'External LC No'   20,
+          'LCDOCDT'   'LC Start Date'    10,
+          'HBK_NAME'  'Issuing Bank'     25,
+          'EBELN'     'PO Number'        12,
+          'SITE_NAME' 'Site Name'        25,
+          'LCREALAMT' 'LC Value'         18,
+          'LC_BAL'    'LC Balance'       18,
+          'BILL_CNT'  'Bills'             5,
+          'ATT_CNT'   'Attach'            5,
+          'PEND_WITH' 'Pending With'     20,        "this line is new added
+          'LAST_ACT'  'Last Action'      15,        "this line is new added
+          'LAST_BY'   'Action By'        12,        "this line is new added
+          'LAST_ON'   'Action On'        10.        "this line is new added
+
+* this block is new added - fixed default column order:
+* Supplier, Vendor Name, Request No., Status, CoCd, LC, Year,
+* Amount, Crcy, Baseline Date, Created By
+  LOOP AT lt_fcat INTO ls_fcat.
+    CASE ls_fcat-fieldname.
+*     this block is changed - list order: Req, LC, Status, kiske paas, phir baaki
+      WHEN 'REQNO'.       ls_fcat-col_pos = 1.
+      WHEN 'LCINTNUM'.    ls_fcat-col_pos = 2.
+      WHEN 'LCDOCNO'.     ls_fcat-col_pos = 3.
+      WHEN 'STATUS_TEXT'. ls_fcat-col_pos = 4.
+      WHEN 'PEND_WITH'.   ls_fcat-col_pos = 5.
+      WHEN 'LIFNR'.       ls_fcat-col_pos = 6.
+      WHEN 'NAME1'.       ls_fcat-col_pos = 7.
+      WHEN 'SITE_NAME'.   ls_fcat-col_pos = 8.
+      WHEN 'TOTAMT'.      ls_fcat-col_pos = 9.
+      WHEN 'WAERS'.       ls_fcat-col_pos = 10.
+*     this block is changed - CR-3: BoE No. / BoE Date / Due Date Amount ke baad
+      WHEN 'BOENO'.       ls_fcat-col_pos = 11.
+      WHEN 'BOEDT'.       ls_fcat-col_pos = 12.
+      WHEN 'ZFBDT'.       ls_fcat-col_pos = 13.
+      WHEN 'BOE_DOC'.     ls_fcat-col_pos = 14.
+      WHEN 'REJ_REASON'.  ls_fcat-col_pos = 15.
+      WHEN 'LAST_ACT'.    ls_fcat-col_pos = 16.
+      WHEN 'LAST_BY'.     ls_fcat-col_pos = 17.
+      WHEN 'LAST_ON'.     ls_fcat-col_pos = 18.
+      WHEN 'ERNAM'.       ls_fcat-col_pos = 19.
+      WHEN 'ERDAT'.       ls_fcat-col_pos = 20.
+      WHEN 'LCDOCDT'.     ls_fcat-col_pos = 21.
+      WHEN 'HBK_NAME'.    ls_fcat-col_pos = 22.
+      WHEN 'EBELN'.       ls_fcat-col_pos = 23.
+      WHEN 'LCREALAMT'.   ls_fcat-col_pos = 24.
+      WHEN 'LC_BAL'.      ls_fcat-col_pos = 25.
+      WHEN 'BILL_CNT'.    ls_fcat-col_pos = 26.
+      WHEN 'ATT_CNT'.     ls_fcat-col_pos = 27.
+      WHEN 'BUKRS'.       ls_fcat-col_pos = 28.
+      WHEN 'GJAHR'.       ls_fcat-col_pos = 29.
+      WHEN OTHERS.        ls_fcat-col_pos = 99.    " everything else pushed to the end
+    ENDCASE.
+    MODIFY lt_fcat FROM ls_fcat.
+  ENDLOOP.
+
+  SORT lt_fcat BY col_pos.
+* this block is new added - hide technical/duplicate columns so
+* the grid isn't cluttered
+* this block is new added - sirf whitelist wale fields dikhao, baaki
+* saare (jinka seltext maintain nahi hai, isliye blank header dikhta
+* tha) hide kar do
+  LOOP AT lt_fcat INTO ls_fcat.
+    CASE ls_fcat-fieldname.
+      WHEN 'LIFNR' OR 'NAME1' OR 'REQNO' OR 'STATUS_TEXT'
+        OR 'BUKRS' OR 'LCINTNUM' OR 'GJAHR' OR 'TOTAMT'
+        OR 'WAERS' OR 'ZFBDT' OR 'ERNAM' OR 'ERDAT'
+        OR 'LCDOCNO' OR 'LCDOCDT' OR 'HBK_NAME' OR 'EBELN'
+        OR 'SITE_NAME' OR 'BILL_CNT' OR 'ATT_CNT'
+        OR 'PEND_WITH' OR 'LAST_ACT' OR 'LAST_BY' OR 'LAST_ON'      "this line is new added
+        OR 'REJ_REASON' OR 'BOE_DOC'                                "this line is new added
+        OR 'BOENO' OR 'BOEDT'.                                      "this line is new added - CR-3
+*       inhe rehne do
+      WHEN OTHERS.
+        ls_fcat-no_out = 'X'.
+    ENDCASE.
+    MODIFY lt_fcat FROM ls_fcat.
+  ENDLOOP.
+
+* this block is new added - colour, select box, apna GUI status
+  DATA: ls_layout TYPE slis_layout_alv.
+  DATA: ls_variant TYPE disvariant.            "this line is new added - user apna layout / filter save kar sake
+  ls_variant-report = sy-repid.
+  ls_layout-zebra             = 'X'.
+  ls_layout-colwidth_optimize = 'X'.
+*  ls_layout-info_fieldname    = 'ROWCOLOR'.   "this line is removed - poori row ka rang bahut bhaari tha
+*  ls_layout-lights_fieldname  = 'LIGHT'.     "this line is removed - light ki jagah Status column ka rang
+  ls_layout-coltab_fieldname  = 'CELLCOL'.    "this line is new added - sirf Status column rangeen
+  ls_layout-box_fieldname     = 'BOX'.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY'
+    EXPORTING
+      i_callback_program       = sy-repid
+      i_callback_pf_status_set = 'SET_PF_STATUS'      "this line is new added
+      i_callback_user_command  = 'USER_COMMAND'
+      is_layout                = ls_layout            "this line is new added
+      it_fieldcat              = lt_fcat
+      is_variant               = ls_variant           "this line is new added - layout / filter save
+      i_save                   = 'A'                  "this line is new added
+    TABLES
+      t_outtab                 = gt_req.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  USER_COMMAND
+*&  Handles double-click only. Shows the item detail popup, then the
+*&  level-specific decision popup, for the selected request.
+*&---------------------------------------------------------------------*
+FORM user_command USING r_ucomm     LIKE sy-ucomm
+                        rs_selfield TYPE slis_selfield.
+
+* this block is changed - pehle sirf double click (&IC1). Ab list ke
+* buttons bhi: Create / Edit (Maker), Approve / Reject / Post (approver).
+  DATA: lv_ok  TYPE c,
+        lv_ans TYPE c,
+        lv_q   TYPE string.
+
+  CASE r_ucomm.
+    WHEN 'ZCRE'.
+      PERFORM run_boe_form USING space.
+
+    WHEN 'ZREF'.
+*     neeche refresh
+
+    WHEN '&IC1' OR 'ZEDT' OR 'ZAPR' OR 'ZREJ' OR 'ZPST'.
+      IF r_ucomm = '&IC1'.
+        CLEAR gs_req.
+        READ TABLE gt_req INTO gs_req INDEX rs_selfield-tabindex.
+        IF sy-subrc = 0.
+          lv_ok = 'X'.
+        ENDIF.
+      ELSE.
+        PERFORM get_sel_row USING rs_selfield CHANGING lv_ok.
+      ENDIF.
+      IF lv_ok IS INITIAL.
+        RETURN.
+      ENDIF.
+
+* this block is changed - double click: screen 300 (details) khulti hai,
+* Approve / Reject / Post / Edit wahin ke buttons se. Pehle 300 band
+* karne ke baad alag decision popup aata tha - wo hata diya.
+      IF r_ucomm = '&IC1'.
+        PERFORM open_request_view.
+        IF gv_300_act IS INITIAL.
+          RETURN.                          "sirf dekha, kuch kiya nahi - refresh ki zaroorat nahi
+        ENDIF.
+        PERFORM do_req_action USING gv_300_act.
+      ELSE.
+        PERFORM do_req_action USING r_ucomm.
+      ENDIF.
+
+* this block is removed - purana double click / button handling, ab DO_REQ_ACTION mein
+*      CASE r_ucomm.
+*        WHEN '&IC1'.
+*          PERFORM open_request_view.
+*          PERFORM can_act CHANGING lv_ok.
+*          IF lv_ok = 'X'.
+*            PERFORM show_decision_popup.
+*          ELSEIF gv_level = c_maker_lvl AND gs_req-status = '04'.
+*            CALL FUNCTION 'POPUP_TO_CONFIRM'
+*              EXPORTING
+*                titlebar              = 'Rejected BoE Request'
+*                text_question         = 'Do you want to edit and resubmit this request?'
+*                text_button_1         = 'Edit'
+*                text_button_2         = 'No'
+*                display_cancel_button = space
+*              IMPORTING
+*                answer                = lv_ans.
+*            IF lv_ans = '1'.
+*              PERFORM run_boe_form USING 'X'.
+*            ENDIF.
+*          ENDIF.
+
+*        WHEN 'ZEDT'.
+*          IF gs_req-status <> '04'.
+*            MESSAGE 'Only a rejected request can be edited.' TYPE 'S' DISPLAY LIKE 'E'.
+*            RETURN.
+*          ENDIF.
+*          PERFORM run_boe_form USING 'X'.
+
+*        WHEN 'ZAPR' OR 'ZREJ' OR 'ZPST'.
+*          PERFORM can_act CHANGING lv_ok.
+*          IF lv_ok IS INITIAL.
+*            MESSAGE 'This request is not pending at your level.' TYPE 'S' DISPLAY LIKE 'E'.
+*            RETURN.
+*          ENDIF.
+*          IF r_ucomm = 'ZREJ'.
+*            PERFORM reject_request.
+*          ELSE.
+*            IF r_ucomm = 'ZAPR'.
+*              CONCATENATE 'Approve BoE Request' gs_req-reqno '?' INTO lv_q SEPARATED BY space.
+*            ELSE.
+*              CONCATENATE 'Post BoE Request' gs_req-reqno 'to accounting?' INTO lv_q SEPARATED BY space.
+*            ENDIF.
+*            CALL FUNCTION 'POPUP_TO_CONFIRM'
+*              EXPORTING
+*                titlebar              = 'BoE Request'
+*                text_question         = lv_q
+*                text_button_1         = 'Yes'
+*                text_button_2         = 'No'
+*                display_cancel_button = space
+*              IMPORTING
+*                answer                = lv_ans.
+*            IF lv_ans = '1'.
+*              IF r_ucomm = 'ZAPR'.
+*                PERFORM checker_approve.
+*              ELSE.
+*                PERFORM do_boe_posting.
+*              ENDIF.
+*            ENDIF.
+*          ENDIF.
+*      ENDCASE.
+
+    WHEN OTHERS.
+      RETURN.
+  ENDCASE.
+
+  PERFORM fetch_list.                  "this line is new added - har action ke baad fresh list
+  rs_selfield-refresh = 'X'.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  SHOW_DECISION_POPUP
+*&  Presents the appropriate action buttons for the current user's
+*&  level via POPUP_TO_CONFIRM - Approve/Reject for the Checker,
+*&  Create BoE/Reject for Finance.
+*&---------------------------------------------------------------------*
+FORM show_decision_popup.
+
+  DATA: lv_answer   TYPE c,
+        lv_is_final TYPE zde_is_final.
+
+  PERFORM check_if_final USING gv_level CHANGING lv_is_final.
+
+  IF lv_is_final = 'X'.
+    CALL FUNCTION 'POPUP_TO_CONFIRM'
+      EXPORTING
+        titlebar      = 'BoE Posting - Site Confirmation'
+        text_question = 'Do you want to post this BoE to accounting?'
+        text_button_1 = 'Post BoE'
+        text_button_2 = 'Reject'
+      IMPORTING
+        answer        = lv_answer.
+
+    IF lv_answer = '1'.
+      PERFORM do_boe_posting.
+    ELSEIF lv_answer = '2'.
+      PERFORM reject_request.
+    ENDIF.
+
+  ELSE.
+    CALL FUNCTION 'POPUP_TO_CONFIRM'
+      EXPORTING
+        titlebar      = 'BoE Approval'
+        text_question = 'Do you want to approve this request?'
+        text_button_1 = 'Approve'
+        text_button_2 = 'Reject'
+      IMPORTING
+        answer        = lv_answer.
+
+    IF lv_answer = '1'.
+      PERFORM checker_approve.
+    ELSEIF lv_answer = '2'.
+      PERFORM reject_request.
+    ENDIF.
+  ENDIF.
+
+ENDFORM.
+*&  Form  CHECKER_APPROVE
+*&  Level 02 action - forwards the request to Finance (status 02).
+*&  No accounting document is posted at this stage.
+*&---------------------------------------------------------------------*
+FORM checker_approve.                    "this FORM is changed - Step 3 (route ZLC_REL_STRG, mail ZLC_USR_VERT)
+
+  DATA: lv_next_lvl   TYPE zboe_rel_lvl-rel_seq,
+        lv_next_final TYPE zde_is_final,
+        lv_vert       TYPE zicg_ta_mmlcappl-vertical.
+
+* this line is changed - agla level route se (ZLC_REL_STRG PROCESS BOE + ZBOE_REL_LVL), pehle ZBOE_REL_LVL ka seedha agla
+  PERFORM zbr_next_level USING 'BOE' gs_req-bukrs gs_req-lcintnum gv_level
+                         CHANGING lv_next_lvl.
+*  PERFORM get_next_boe_level USING gv_level CHANGING lv_next_lvl.
+
+  IF lv_next_lvl IS INITIAL.
+    MESSAGE 'No next approval level configured. Please check ZLC_REL_STRG (BOE) / ZBOE_REL_LVL.' TYPE 'E'.
+    RETURN.
+  ENDIF.
+
+* this block is changed - agla level Site hai aur plant ka site user mapped
+* nahi to approve hi mat karo (pehle sirf warning thi, BoE atak jaati thi)
+  PERFORM check_if_final USING lv_next_lvl CHANGING lv_next_final.
+  IF lv_next_final = 'X'.
+    SELECT COUNT(*) FROM zboe_site_user WHERE werks = gs_req-werks.
+    IF sy-subrc <> 0.
+      MESSAGE |No site user is mapped for plant { gs_req-werks } in ZBOE_SITE_USER. | &&
+              |Request not approved - please ask Admin to map the site user first.| TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+  ENDIF.
+
+* this block is new added - 06.12.2026 D18: BoE bina Debit Note - pehla
+* approver (Checker) reason ke saath "approve without DN" kare (waiver)
+  DATA: lv_dn_rsn  TYPE zlc_boe_req-dn_waive_rsn,
+        lv_hist_rm TYPE char100.
+  CLEAR: lv_dn_rsn, lv_hist_rm.
+  IF gs_req-dn_stat = 'P' AND gs_req-dn_waive_by IS INITIAL.
+    PERFORM ask_dn_waiver CHANGING lv_dn_rsn.
+    IF lv_dn_rsn IS INITIAL.
+      MESSAGE 'Approval cancelled - a reason is needed to approve without a Debit Note.' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    UPDATE zlc_boe_req
+       SET dn_waive_by  = sy-uname
+           dn_waive_on  = sy-datum
+           dn_waive_rsn = lv_dn_rsn
+     WHERE bukrs    = gs_req-bukrs
+       AND lcintnum = gs_req-lcintnum
+       AND reqno    = gs_req-reqno.
+    gs_req-dn_waive_by  = sy-uname.
+    gs_req-dn_waive_on  = sy-datum.
+    gs_req-dn_waive_rsn = lv_dn_rsn.
+    lv_hist_rm = |Approved without Debit Note: { lv_dn_rsn }|.
+  ENDIF.
+
+  UPDATE zlc_boe_req
+     SET status  = '01'
+         rel_seq = lv_next_lvl
+   WHERE bukrs    = gs_req-bukrs
+     AND lcintnum = gs_req-lcintnum
+     AND reqno    = gs_req-reqno.
+
+*  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno 'CH' space space.   "this line is changed - 06.12.2026 DN waiver
+  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno 'CH' lv_hist_rm space.
+
+  COMMIT WORK.
+
+* this block is changed - mail: TO agla level (ZLC_USR_VERT, BoE ke LC ka
+* Vertical) ya Site users (ZBOE_SITE_USER), CC Maker. ZICG_TA_LC_MAIL nahi.
+  FREE it_mail_id.
+  IF lv_next_final = 'X'.
+    PERFORM zbr_site_mail USING gs_req-werks space CHANGING it_mail_id.
+    PERFORM zbr_user_mail USING gs_req-ernam 'X' CHANGING it_mail_id.
+    PERFORM boe_approved_pending_post_body.
+  ELSE.
+    PERFORM zbr_lc_vertical USING gs_req-bukrs gs_req-lcintnum CHANGING lv_vert.
+    PERFORM zbr_level_mail USING gs_req-bukrs lv_vert lv_next_lvl space CHANGING it_mail_id.
+    PERFORM zbr_user_mail USING gs_req-ernam 'X' CHANGING it_mail_id.
+    PERFORM boe_checker_approved_body.
+  ENDIF.
+  PERFORM send_boe_appr_mail.
+
+  MESSAGE 'Request approved and moved to the next level.' TYPE 'S'.
+
+ENDFORM.
+*&  Form  FINANCE_APPROVE_AND_POST
+*&  Level 99 action - triggers the actual accounting posting via
+*&  ZTEST_BOE_AUTO, then auto-assigns the posted BoE to the LC in
+*&  ZICG_TA_MMLCBOE. This replaces the manual "Assign Selected Items
+*&  Left" step for BoEs raised through this workflow.
+*&---------------------------------------------------------------------*
+FORM finance_approve_and_post.
+  "this FORM is changed - Finance now only approves; the actual accounting
+  "posting is moved to the new DO_BOE_POSTING FORM, triggered by the site-poster
+
+  DATA: lv_msg TYPE string.
+
+  UPDATE zlc_boe_req
+     SET status   = c_site_post_lvl        "this line is changed - was '03', now goes to Pending Site Posting
+         fin_name = sy-uname
+         fin_date = sy-datum
+   WHERE bukrs    = gs_req-bukrs
+     AND lcintnum = gs_req-lcintnum
+     AND reqno    = gs_req-reqno.
+
+  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno
+                               'AP' space space.       "this line is changed - no boe_doc yet, posting hasn't happened
+
+  COMMIT WORK.
+
+  PERFORM fetch_boe_site_user_mail.          "this line is new added
+  PERFORM boe_approved_pending_post_body.    "this line is new added
+  PERFORM send_boe_appr_mail.
+
+  lv_msg = |BoE Request { condense( |{ gs_req-reqno ALPHA = OUT }| ) } approved. Pending posting by site.|.   "this line is changed - Req No bina zeros
+  MESSAGE lv_msg TYPE 'S'.
+
+ENDFORM.
+
+
+FORM do_boe_posting.
+
+  DATA: lt_belnr_range TYPE RANGE OF bsik-belnr,
+        ls_belnr_range LIKE LINE OF lt_belnr_range,
+        lv_bktxt       TYPE bkpf-bktxt,
+        lv_boe_doc     TYPE bkpf-belnr,
+        lv_msg         TYPE string,
+        ls_mmlcboe     TYPE zicg_ta_mmlcboe,
+        ls_bsik_new    TYPE bsik.
+
+  DATA: BEGIN OF lt_amt OCCURS 0,
+          belnr   TYPE bsik-belnr,
+          gjahr   TYPE bsik-gjahr,
+          boe_amt TYPE zlc_boe_req_itm-boe_amt,
+        END OF lt_amt.
+
+  SELECT * FROM zlc_boe_req_itm INTO TABLE gt_itm
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+
+  REFRESH lt_amt.
+  LOOP AT gt_itm INTO gs_itm.
+    ls_belnr_range-sign = 'I'. ls_belnr_range-option = 'EQ'. ls_belnr_range-low = gs_itm-belnr.
+    APPEND ls_belnr_range TO lt_belnr_range.
+    lt_amt-belnr = gs_itm-belnr. lt_amt-gjahr = gs_itm-gjahr. lt_amt-boe_amt = gs_itm-boe_amt.
+    APPEND lt_amt.
+  ENDLOOP.
+
+* this block is new added - 30.11.2026: Excess Material (calc popup) BoE
+* mein nahi jaata - bade invoice se pehle ghatao. ZTEST_BOE_AUTO invoice
+* poora clear karke ye hissa vendor ka naya open item bana deta hai.
+  DATA: lv_exc_rest TYPE zlc_boe_req_itm-boe_amt,
+        lv_exc_take TYPE zlc_boe_req_itm-boe_amt.
+  IF gs_req-excess_amt > 0.
+    lv_exc_rest = gs_req-excess_amt.
+    SORT lt_amt BY boe_amt DESCENDING.
+    LOOP AT lt_amt.
+      IF lv_exc_rest <= 0.
+        EXIT.
+      ENDIF.
+      IF lt_amt-boe_amt >= lv_exc_rest.
+        lv_exc_take = lv_exc_rest.
+      ELSE.
+        lv_exc_take = lt_amt-boe_amt.
+      ENDIF.
+      lt_amt-boe_amt = lt_amt-boe_amt - lv_exc_take.
+      lv_exc_rest    = lv_exc_rest - lv_exc_take.
+      MODIFY lt_amt.
+    ENDLOOP.
+    IF lv_exc_rest > 0.
+      MESSAGE 'Excess Material is more than the BoE invoices. Nothing was posted.' TYPE 'I'.
+      RETURN.
+    ENDIF.
+  ENDIF.
+
+  EXPORT gt_boe_amt = lt_amt TO MEMORY ID 'ZLC_BOE_ITM'.
+  FREE MEMORY ID 'ZLC_BOE_DOC'.                    "this line is new added - pichhle run ka number na rahe
+
+  CONCATENATE 'BOE for LC' gs_req-lcintnum INTO lv_bktxt SEPARATED BY space.
+* this block is new added - CR-3: header text mein bank ka BoE No. (BKTXT 25 char)
+  IF gs_req-boeno IS NOT INITIAL.
+    lv_bktxt = |BOE { gs_req-boeno }|.
+  ENDIF.
+
+  SUBMIT ztest_boe_auto
+    WITH p_bukrs = gs_req-bukrs WITH p_lifnr = gs_req-lifnr WITH s_belnr IN lt_belnr_range
+    WITH p_gjahr = gs_req-gjahr WITH p_bldat = sy-datum WITH p_budat = sy-datum
+    WITH p_zfbdt = gs_req-zfbdt WITH p_xblnr = gs_req-xblnr WITH p_bktxt = lv_bktxt
+    WITH p_zuonr = gs_req-zuonr WITH p_test = space WITH p_mode = 'N'
+    EXPORTING LIST TO MEMORY             "this line is new added - technical log user ko seedha nahi, sirf error par
+    AND RETURN.
+
+  DATA: lt_post_log TYPE TABLE OF abaplist.   "this line is new added
+  CALL FUNCTION 'LIST_FROM_MEMORY'
+    TABLES
+      listobject = lt_post_log
+    EXCEPTIONS
+      not_found  = 1
+      OTHERS     = 2.
+  CALL FUNCTION 'LIST_FREE_MEMORY'.
+
+* this block is changed - BSIK mein guess nahi, ZTEST_BOE_AUTO ne jo
+* actual document post kiya wahi number memory se lo
+  CLEAR lv_boe_doc.
+  IMPORT boe_doc = lv_boe_doc FROM MEMORY ID 'ZLC_BOE_DOC'.
+  FREE MEMORY ID 'ZLC_BOE_DOC'.
+
+  IF lv_boe_doc IS INITIAL.
+    MESSAGE 'BoE posting failed. Nothing was posted - the posting log is shown next.' TYPE 'I'.   "this line is changed
+*   this block is new added - error par hi log dikhao
+    IF lt_post_log IS NOT INITIAL.
+      CALL FUNCTION 'DISPLAY_LIST'
+        TABLES
+          listobject = lt_post_log
+        EXCEPTIONS
+          OTHERS     = 1.
+    ENDIF.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE * FROM bsik INTO ls_bsik_new
+    WHERE bukrs = gs_req-bukrs AND lifnr = gs_req-lifnr AND belnr = lv_boe_doc AND umskz = 'L'.
+
+  IF sy-subrc = 0.
+    CLEAR ls_mmlcboe.
+    ls_mmlcboe-bukrs = gs_req-bukrs. ls_mmlcboe-lcintnum = gs_req-lcintnum. ls_mmlcboe-lifnr = gs_req-lifnr.
+    ls_mmlcboe-belnr = ls_bsik_new-belnr. ls_mmlcboe-buzei = ls_bsik_new-buzei. ls_mmlcboe-gjahr = ls_bsik_new-gjahr.
+    ls_mmlcboe-blart = ls_bsik_new-blart. ls_mmlcboe-dmbtr = ls_bsik_new-dmbtr. ls_mmlcboe-wrbtr = ls_bsik_new-wrbtr.
+    ls_mmlcboe-shkzg = ls_bsik_new-shkzg. ls_mmlcboe-boedoc = ls_bsik_new-belnr.
+    INSERT zicg_ta_mmlcboe FROM ls_mmlcboe.
+    IF sy-subrc <> 0.
+      MESSAGE 'Warning: the BoE assignment record already exists or a duplicate key was found.' TYPE 'I'.
+    ENDIF.
+  ENDIF.
+
+  UPDATE zlc_boe_req SET status   = '03'
+                         boe_doc  = lv_boe_doc
+                         fin_name = sy-uname          "this line is new added - site poster ka naam
+                         fin_date = sy-datum          "this line is new added
+   WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+
+  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno 'PO' space lv_boe_doc.
+
+  COMMIT WORK.
+
+  PERFORM fetch_boe_requester_mail.
+* this block is changed - Step 3: CC is BoE ke approvers (history), ZICG_TA_LC_MAIL nahi
+  PERFORM zbr_hist_mail USING gs_req-bukrs gs_req-lcintnum gs_req-reqno 'X'
+                        CHANGING it_mail_id.
+*  SELECT 'R' AS action, email_id AS email, name AS name, 'X' AS cc
+*    FROM zicg_ta_lc_mail
+*    APPENDING CORRESPONDING FIELDS OF TABLE @it_mail_id
+*    WHERE bukrs     = @gs_req-bukrs
+*      AND rel_level = '99'.
+  PERFORM boe_posted_body USING lv_boe_doc.
+  PERFORM send_boe_appr_mail.
+
+  lv_msg = |BoE posted. Document { lv_boe_doc }|.   "this line is changed
+  MESSAGE lv_msg TYPE 'S'.
+
+ENDFORM.
+*FORM finance_approve_and_post.
+*
+*  DATA: lt_belnr_range TYPE RANGE OF bsik-belnr,
+*        ls_belnr_range LIKE LINE OF lt_belnr_range,
+*        lv_bktxt       TYPE bkpf-bktxt,
+*        lv_boe_doc     TYPE bkpf-belnr,
+*        lv_msg         TYPE string,
+*        ls_mmlcboe     TYPE zicg_ta_mmlcboe,
+*        ls_bsik_new    TYPE bsik.
+*
+*  DATA: BEGIN OF lt_amt OCCURS 0,
+*          belnr   TYPE bsik-belnr,
+*          gjahr   TYPE bsik-gjahr,
+*          boe_amt TYPE zlc_boe_req_itm-boe_amt,
+*        END OF lt_amt.
+*
+*  SELECT * FROM zlc_boe_req_itm INTO TABLE gt_itm
+*    WHERE bukrs    = gs_req-bukrs
+*      AND lcintnum = gs_req-lcintnum
+*      AND reqno    = gs_req-reqno.
+*
+*  REFRESH lt_amt.
+*  LOOP AT gt_itm INTO gs_itm.
+*    ls_belnr_range-sign   = 'I'.
+*    ls_belnr_range-option = 'EQ'.
+*    ls_belnr_range-low    = gs_itm-belnr.
+*    APPEND ls_belnr_range TO lt_belnr_range.
+*
+*    lt_amt-belnr   = gs_itm-belnr.
+*    lt_amt-gjahr   = gs_itm-gjahr.
+*    lt_amt-boe_amt = gs_itm-boe_amt.
+*    APPEND lt_amt.
+*  ENDLOOP.
+*
+** Per-invoice BoE amounts cannot be passed via a SUBMIT selection
+** screen (only simple field values / ranges), so they are exported
+** to ABAP memory and read back inside ZTEST_BOE_AUTO. If nothing is
+** found there (e.g. ZTEST_BOE_AUTO run standalone for testing), it
+** falls back to the full open balance per invoice.
+*  EXPORT gt_boe_amt = lt_amt TO MEMORY ID 'ZLC_BOE_ITM'.
+*
+*  CONCATENATE 'BOE for LC' gs_req-lcintnum
+*         INTO lv_bktxt SEPARATED BY space.
+*
+*  SUBMIT ztest_boe_auto
+*    WITH p_bukrs = gs_req-bukrs
+*    WITH p_lifnr = gs_req-lifnr
+*    WITH s_belnr IN lt_belnr_range
+*    WITH p_gjahr = gs_req-gjahr
+*    WITH p_bldat = sy-datum
+*    WITH p_budat = sy-datum
+*    WITH p_zfbdt = gs_req-zfbdt
+*    WITH p_xblnr = gs_req-xblnr
+*    WITH p_bktxt = lv_bktxt
+*    WITH p_zuonr = gs_req-zuonr
+*    WITH p_test  = space
+*    WITH p_mode  = 'N'
+*    AND RETURN.
+*
+** SUBMIT ... AND RETURN does not return the posted document number
+** directly, so the newest matching KZ/Special GL 'L' document for
+** this vendor, posted today, is re-read from BSIK. This is reliable
+** as long as approvals for the same vendor are not run concurrently
+** within the same second - see the solution document for the
+** recommended hardening step (merging ZTEST_BOE_AUTO's posting
+** FORMs into this report) if that becomes a concern.
+*  SELECT belnr UP TO 1 ROWS FROM bsik INTO lv_boe_doc
+*    WHERE bukrs = gs_req-bukrs
+*      AND lifnr = gs_req-lifnr
+*      AND umskz = 'L'
+*      AND budat = sy-datum
+*      AND blart = 'KZ'
+*    ORDER BY belnr DESCENDING.
+*  ENDSELECT.
+*
+*  IF lv_boe_doc IS INITIAL.
+*    MESSAGE 'Posting appears to have failed. Please check the ZTEST_BOE_AUTO log.' TYPE 'I'.
+*    RETURN.
+*  ENDIF.
+*
+** Auto-assign the posted BoE to the LC (replaces the manual
+** "Assign Selected Items Left" step on screen 100).
+*  SELECT SINGLE * FROM bsik INTO ls_bsik_new
+*    WHERE bukrs = gs_req-bukrs
+*      AND lifnr = gs_req-lifnr
+*      AND belnr = lv_boe_doc
+*      AND umskz = 'L'.
+*
+*  IF sy-subrc = 0.
+*    CLEAR ls_mmlcboe.
+*    ls_mmlcboe-bukrs    = gs_req-bukrs.
+*    ls_mmlcboe-lcintnum = gs_req-lcintnum.
+*    ls_mmlcboe-lifnr    = gs_req-lifnr.
+*    ls_mmlcboe-belnr    = ls_bsik_new-belnr.
+*    ls_mmlcboe-buzei    = ls_bsik_new-buzei.
+*    ls_mmlcboe-gjahr    = ls_bsik_new-gjahr.    " Key field - must be set, or INSERT
+*    " silently collides with/overwrites
+*    " an existing row on the same key
+*    ls_mmlcboe-blart    = ls_bsik_new-blart.
+*    ls_mmlcboe-dmbtr    = ls_bsik_new-dmbtr.
+*    ls_mmlcboe-wrbtr    = ls_bsik_new-wrbtr.
+*    ls_mmlcboe-shkzg    = ls_bsik_new-shkzg.
+*    ls_mmlcboe-boedoc   = ls_bsik_new-belnr.
+*
+*    INSERT zicg_ta_mmlcboe FROM ls_mmlcboe.
+*    IF sy-subrc <> 0.
+*      MESSAGE 'Warning: the BoE assignment record already exists or a duplicate key was found.' TYPE 'I'.
+*    ENDIF.
+*  ENDIF.
+*
+*  UPDATE zlc_boe_req
+*     SET status   = '03'
+*         fin_name = sy-uname
+*         fin_date = sy-datum
+*         boe_doc  = lv_boe_doc
+*   WHERE bukrs    = gs_req-bukrs
+*     AND lcintnum = gs_req-lcintnum
+*     AND reqno    = gs_req-reqno.
+*
+*  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno
+*                               'AP' space lv_boe_doc.
+*
+*  COMMIT WORK.
+*
+*  PERFORM fetch_boe_requester_mail.              "ADDED THIS LINE
+*  PERFORM boe_posted_body USING lv_boe_doc.      "ADDED THIS LINE
+*  PERFORM send_boe_appr_mail.                    "ADDED THIS LINE
+*
+*  CONCATENATE 'BoE posted successfully:' lv_boe_doc
+*         INTO lv_msg SEPARATED BY space.
+*  MESSAGE lv_msg TYPE 'S'.
+*
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  REJECT_REQUEST
+*&  Rejects the current request at whichever level called it
+*&  (Checker or Finance). A rejection reason is mandatory.
+*&---------------------------------------------------------------------*
+FORM reject_request.
+
+  DATA: lv_reason      TYPE zlc_boe_req-rej_reason.
+
+* this block is changed - POPUP_TO_GET_ONE_VALUE sirf 20 char leta tha.
+* Ab LC (008 GET_LC_REJECTION_REASON) jaisa POPUP_GET_VALUES, field
+* ZLC_BOE_REQ-REJ_REASON (CHAR 100) se - poore 100 char, mandatory.
+  DATA: lt_rej_fields TYPE TABLE OF sval,
+        ls_rej_field  TYPE sval,
+        lv_rej_rc     TYPE c.
+
+  ls_rej_field-tabname   = 'ZLC_BOE_REQ'.
+  ls_rej_field-fieldname = 'REJ_REASON'.
+  ls_rej_field-fieldtext = 'Rejection Reason'.
+  ls_rej_field-field_obl = 'X'.
+  APPEND ls_rej_field TO lt_rej_fields.
+
+  CALL FUNCTION 'POPUP_GET_VALUES'
+    EXPORTING
+      popup_title     = 'Reject BoE Request'
+    IMPORTING
+      returncode      = lv_rej_rc
+    TABLES
+      fields          = lt_rej_fields
+    EXCEPTIONS
+      error_in_fields = 1
+      OTHERS          = 2.
+
+  IF sy-subrc <> 0 OR lv_rej_rc = 'A'.      "user ne Cancel dabaya
+    RETURN.
+  ENDIF.
+
+  READ TABLE lt_rej_fields INTO ls_rej_field INDEX 1.
+  IF sy-subrc = 0.
+    lv_reason = ls_rej_field-value.
+  ENDIF.
+
+*  DATA: lv_reason_char LIKE spop-varvalue1.
+*  CALL FUNCTION 'POPUP_TO_GET_ONE_VALUE'
+*    EXPORTING
+*      textline1      = 'Rejection reason (mandatory)'
+*      titel          = 'Reject BoE Request'
+*      valuelength    = 20
+*    IMPORTING
+*      value1         = lv_reason_char
+*    EXCEPTIONS
+*      titel_too_long = 1
+*      OTHERS         = 2.
+*  lv_reason = lv_reason_char.
+
+  IF lv_reason IS INITIAL.
+    MESSAGE 'A rejection reason is mandatory. The request has not been rejected.' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  UPDATE zlc_boe_req
+     SET status     = '04'
+         rel_seq    = c_maker_lvl          "this line is new added - wapas Maker ke paas (Edit / Resubmit)
+         rej_reason = lv_reason
+         fin_name   = sy-uname
+         fin_date   = sy-datum
+   WHERE bukrs    = gs_req-bukrs
+     AND lcintnum = gs_req-lcintnum
+     AND reqno    = gs_req-reqno.
+
+  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno
+                               'RJ' lv_reason space.
+
+  COMMIT WORK.
+
+* this line is new added - Ops ko reject ki notification
+*  PERFORM notify_ops_rejection USING gs_req-lcintnum gs_req-reqno     "this line is removed - Step 3: duplicate (SAP inbox), neeche asli mail hai
+*                                     gs_req-ernam lv_reason.
+
+* this block is new added - maker ko asli email bhi (pehle sirf SAP inbox / SBWP)
+  PERFORM fetch_boe_requester_mail.
+  PERFORM zbr_hist_mail USING gs_req-bukrs gs_req-lcintnum gs_req-reqno 'X'   "this line is new added - Step 3: CC pehle approvers
+                        CHANGING it_mail_id.
+  PERFORM boe_rejected_body USING lv_reason.
+  PERFORM send_boe_appr_mail.
+
+  MESSAGE 'The request has been rejected.' TYPE 'S'.
+
+ENDFORM.
+
+
+
+
+*&---------------------------------------------------------------------*
+*&  Form  NOTIFY_OPS_REJECTION
+*&  Sends SAP-inbox message to the Ops user who created the request
+*&---------------------------------------------------------------------*
+FORM notify_ops_rejection USING p_lcintnum TYPE zlc_boe_req-lcintnum
+                                p_reqno    TYPE zlc_boe_req-reqno
+                                p_ops_user TYPE zlc_boe_req-ernam
+                                p_reason   TYPE zlc_boe_req-rej_reason.
+
+  DATA: lt_body    TYPE TABLE OF solisti1,
+        ls_body    TYPE solisti1,
+        lt_recv    TYPE TABLE OF somlreci1,
+        ls_recv    TYPE somlreci1,
+        ls_docdata TYPE sodocchgi1.
+
+  ls_docdata-obj_descr = 'BoE Request Rejected'.
+
+  CONCATENATE 'Request' p_reqno 'for LC' p_lcintnum 'has been rejected.'
+         INTO ls_body-line SEPARATED BY space.
+  APPEND ls_body TO lt_body.
+  CLEAR ls_body.
+  CONCATENATE 'Reason:' p_reason
+         INTO ls_body-line SEPARATED BY space.
+  APPEND ls_body TO lt_body.
+  CLEAR ls_body.
+  ls_body-line = 'Please review and resubmit if needed via the LC screen.'.
+  APPEND ls_body TO lt_body.
+
+  ls_recv-receiver = p_ops_user.       " jisne Submit kiya tha wahi
+  ls_recv-rec_type = 'B'.
+  APPEND ls_recv TO lt_recv.
+
+  DATA: lt_packing_list TYPE STANDARD TABLE OF sopcklsti1,
+        ls_packing_list TYPE sopcklsti1.
+
+  CALL FUNCTION 'SO_NEW_DOCUMENT_ATT_SEND_API1'
+    EXPORTING
+      document_data              = ls_docdata
+      commit_work                = 'X'
+    TABLES
+      packing_list               = lt_packing_list
+      contents_txt               = lt_body        " this line changed - OBJECT_CONTENT se CONTENTS_TXT
+      receivers                  = lt_recv
+    EXCEPTIONS
+      too_many_receivers         = 1
+      document_not_sent          = 2
+      document_type_not_exist    = 3
+      operation_no_authorization = 4
+      parameter_error            = 5
+      x_error                    = 6
+      enqueue_error              = 7
+      OTHERS                     = 8.
+
+ENDFORM.
+
+
+*FORM reject_request.
+*
+*  DATA: lv_reason TYPE zlc_boe_req-rej_reason.
+*
+*  CALL FUNCTION 'POPUP_TO_GET_ONE_VALUE'
+*    EXPORTING
+*      textline1   = 'Rejection reason (mandatory)'
+*      titel       = 'Reject BoE Request'
+*      valuelength = 100
+*    IMPORTING
+*      value1      = lv_reason
+*    EXCEPTIONS
+*      OTHERS      = 1.
+*
+*  IF lv_reason IS INITIAL.
+*    MESSAGE 'A rejection reason is mandatory. The request has not been rejected.' TYPE 'I'.
+*    RETURN.
+*  ENDIF.
+*
+*  UPDATE zlc_boe_req
+*     SET status     = '04'
+*         rej_reason = lv_reason
+*         fin_name   = sy-uname
+*         fin_date   = sy-datum
+*   WHERE bukrs    = gs_req-bukrs
+*     AND lcintnum = gs_req-lcintnum
+*     AND reqno    = gs_req-reqno.
+*
+*  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno
+*                               'RJ' lv_reason space.
+*
+*  COMMIT WORK.
+*
+*  PERFORM fetch_boe_requester_mail.              "ADDED THIS LINE
+*  PERFORM boe_rejected_body USING lv_reason.     "ADDED THIS LINE
+*  PERFORM send_boe_appr_mail.                    "ADDED THIS LINE
+*
+*  MESSAGE 'The request has been rejected.' TYPE 'S'.
+*
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  SHOW_ITEMS
+*&  Displays the invoices / debit notes selected for this request,
+*&  including their Open Balance and claimed BoE Amount, so the
+*&  approver can review before deciding.
+*&---------------------------------------------------------------------*
+FORM show_items.
+
+  SELECT * FROM zlc_boe_req_itm INTO TABLE gt_itm
+    WHERE bukrs    = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum
+      AND reqno    = gs_req-reqno.
+
+  CALL FUNCTION 'REUSE_ALV_POPUP_TO_SELECT'
+    EXPORTING
+      i_title          = 'Selected invoices for this request'
+      i_tabname        = 'GT_ITM'
+      i_structure_name = 'ZLC_BOE_REQ_ITM'
+    TABLES
+      t_outtab         = gt_itm
+    EXCEPTIONS
+      OTHERS           = 1.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  WRITE_BOE_HIST
+*&  Insert-only audit trail. One new row per lifecycle event
+*&  (Submitted / Checker Approved / Finance Approved / Rejected) -
+*&  existing rows are never updated or deleted, so the complete
+*&  history survives even across reject-and-resubmit cycles.
+*&---------------------------------------------------------------------*
+FORM write_boe_hist USING p_lcintnum TYPE zlc_boe_req-lcintnum
+                          p_reqno    TYPE zlc_boe_req-reqno
+                          p_action   TYPE char2
+                          p_remarks  TYPE char100
+                          p_boedoc   TYPE belnr_d.
+
+  DATA: ls_hist  TYPE zlc_boe_rel_hist,
+        lv_seqno TYPE zlc_boe_rel_hist-seqno.
+
+  SELECT MAX( seqno ) FROM zlc_boe_rel_hist INTO lv_seqno
+    WHERE bukrs    = gs_req-bukrs
+      AND lcintnum = p_lcintnum
+      AND reqno    = p_reqno.
+  lv_seqno = lv_seqno + 1.
+
+  CLEAR ls_hist.
+  ls_hist-bukrs    = gs_req-bukrs.
+  ls_hist-lcintnum = p_lcintnum.
+  ls_hist-reqno    = p_reqno.
+  ls_hist-seqno    = lv_seqno.
+  ls_hist-action   = p_action.
+  ls_hist-rel_seq  = gv_level.             "this line is new added - CR-4: approval trail mein level
+  ls_hist-act_user = sy-uname.
+  ls_hist-act_date = sy-datum.
+  ls_hist-act_time = sy-uzeit.
+  ls_hist-remarks  = p_remarks.
+  ls_hist-boe_doc  = p_boedoc.
+  INSERT zlc_boe_rel_hist FROM ls_hist.
+
+ENDFORM.
+
+
+
+
+*&---------------------------------------------------------------------*
+*&  Form  FETCH_BOE_FINANCE_MAIL (Checker approved -> notify Finance)
+*&---------------------------------------------------------------------*
+FORM fetch_boe_level_mail USING p_rel_seq TYPE zboe_rel_lvl-rel_seq.
+  "this FORM is changed - was FETCH_BOE_FINANCE_MAIL hardcoded to '99', now generic for any level
+
+  FREE it_mail_id.
+  SELECT 'R' AS action, email_id AS email, name AS name, ' ' AS cc   "this line is changed - agla approver To mein (pehle sab CC)
+    FROM zicg_ta_lc_mail
+    INTO CORRESPONDING FIELDS OF TABLE @it_mail_id
+    WHERE bukrs     = @gs_req-bukrs
+      AND rel_level = @p_rel_seq.
+ENDFORM.
+
+
+FORM fetch_boe_site_user_mail.
+  "this FORM is new added - notifies the plant's authorized site-poster(s)
+
+  DATA: lt_uname TYPE TABLE OF zboe_site_user-uname,
+        lv_uname TYPE sy-uname,
+        lv_email TYPE ad_smtpadr.
+
+  FREE it_mail_id.
+
+  SELECT uname FROM zboe_site_user INTO TABLE lt_uname
+    WHERE werks = gs_req-werks.
+
+  LOOP AT lt_uname INTO lv_uname.
+    CLEAR lv_email.
+    SELECT SINGLE a~smtp_addr
+      FROM adr6 AS a
+      INNER JOIN usr21 AS b
+        ON b~mandt      EQ a~client
+       AND b~addrnumber EQ a~addrnumber
+       AND b~persnumber EQ a~persnumber
+      INTO lv_email
+      WHERE b~bname EQ lv_uname.
+
+    IF lv_email IS NOT INITIAL.
+      CLEAR wa_mail_id.
+      wa_mail_id-action = 'R'.
+      wa_mail_id-email  = lv_email.
+      wa_mail_id-name   = lv_uname.
+      APPEND wa_mail_id TO it_mail_id.
+    ENDIF.
+  ENDLOOP.
+ENDFORM.
+
+
+FORM boe_approved_pending_post_body.     "this FORM is changed - common detail mail
+  DATA: lv_by    TYPE string,
+        lv_lvl   TYPE string,             "this line is new added - CR-4
+        lv_intro TYPE string.
+  CHECK it_mail_id IS NOT INITIAL.
+  PERFORM get_user_fullname USING sy-uname CHANGING lv_by.
+  PERFORM zbm_level_name USING gv_level space CHANGING lv_lvl.      "this line is new added - CR-4
+  lv_intro = |The following BoE request has been approved by { lv_by } ({ lv_lvl }) and is pending your posting action.|.
+  PERFORM build_boe_mail USING 'Approved - Pending Posting' lv_intro space space.
+ENDFORM.
+
+* this FORM is removed - purana version, upar naya hai
+*FORM boe_approved_pending_post_body.
+*  "this FORM is new added
+*  CHECK it_mail_id IS NOT INITIAL.
+** this line is changed - subject chhota (50 char mein kat raha tha), Req No bina zeros
+*  gv_mail_sub = |BoE Req { gs_req-reqno ALPHA = OUT } \| LC { gs_req-lcintnum } \| Approved - Pending Site Posting|.
+
+*  FREE it_body.
+*  wa_body-line = '<HTML><BODY>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">Dear Sir/ Madam,</font></p><br>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">The following BoE request has been approved and is now pending your posting action:</font></p>'.   "this line is changed
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TABLE WIDTH=90% cellpadding=7>'. APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>BoE Request No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = |<TD align="left" width=30%>{ gs_req-reqno ALPHA = OUT }</TD></TR>|.   "this line is changed - Req No bina zeros
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>LC No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' gs_req-lcintnum '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>Plant</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' gs_req-werks '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '</TABLE><BR>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<P font size="4">Note: This is system generated email. Please do not reply.</P><BR>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = '</BODY></HTML>'. APPEND wa_body TO it_body.
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  FETCH_BOE_REQUESTER_MAIL (Approve/Reject -> notify requester)
+*&  Requester's own SAP email is looked up via ADR6/USR21, same
+*&  pattern as BG's REQUESTER_MAIL_ID.
+*&---------------------------------------------------------------------*
+FORM fetch_boe_requester_mail.
+  DATA: lv_bname TYPE sy-uname.        "this line is changed - 07.12.2026 lv_email hataya (ab use nahi)
+
+  FREE it_mail_id.
+  lv_bname = gs_req-ernam.
+  CHECK lv_bname IS NOT INITIAL.
+
+* this block is new added - 07.12.2026: Maker ka email bhi ZLC_USR_VERT se
+* (Approve mail jaisa), SU01 sirf fallback - ZBR_USER_MAIL. Pehle seedha SU01.
+  PERFORM zbr_user_mail USING lv_bname space CHANGING it_mail_id.
+
+* this block is removed - purana SU01 lookup (neeche ka code ab nahi chalta)
+*  SELECT SINGLE a~smtp_addr
+*    FROM adr6 AS a
+*    INNER JOIN usr21 AS b
+*      ON b~mandt      EQ a~client
+*     AND b~addrnumber EQ a~addrnumber
+*     AND b~persnumber EQ a~persnumber
+*    INTO lv_email
+*    WHERE b~bname EQ lv_bname.
+*
+*  IF lv_email IS NOT INITIAL.
+*    CLEAR wa_mail_id.
+*    wa_mail_id-action = 'R'.
+*    wa_mail_id-email  = lv_email.
+*    wa_mail_id-name   = lv_bname.
+*   this block is new added - naam SAP user ID ki jagah poora naam (SU01)
+*    SELECT SINGLE p~name_text FROM adrp AS p
+*      INNER JOIN usr21 AS u ON u~persnumber = p~persnumber
+*      INTO @DATA(lv_fullname)
+*      WHERE u~bname = @lv_bname.
+*    IF sy-subrc = 0 AND lv_fullname IS NOT INITIAL.
+*      wa_mail_id-name = lv_fullname.
+*    ENDIF.
+*    APPEND wa_mail_id TO it_mail_id.
+*  ENDIF.
+ENDFORM.
+
+
+
+
+
+
+*&---------------------------------------------------------------------*
+*&  Form  BOE_CHECKER_APPROVED_BODY (notify Finance)
+*&---------------------------------------------------------------------*
+FORM boe_checker_approved_body.          "this FORM is changed - common detail mail, sahi text har level par
+  DATA: lv_by    TYPE string,
+        lv_lvl   TYPE string,             "this line is new added - CR-4
+        lv_intro TYPE string.
+  CHECK it_mail_id IS NOT INITIAL.
+  PERFORM get_user_fullname USING sy-uname CHANGING lv_by.
+  PERFORM zbm_level_name USING gv_level space CHANGING lv_lvl.      "this line is new added - CR-4
+  lv_intro = |The following BoE request has been approved by { lv_by } ({ lv_lvl }) and is pending your approval.|.
+  PERFORM build_boe_mail USING 'Pending Approval' lv_intro space space.
+ENDFORM.
+
+* this FORM is removed - purana version, upar naya hai
+*FORM boe_checker_approved_body.
+*  CHECK it_mail_id IS NOT INITIAL.
+** this line is changed - subject chhota (50 char mein kat raha tha), Req No bina zeros
+*  gv_mail_sub = |BoE Req { gs_req-reqno ALPHA = OUT } \| LC { gs_req-lcintnum } \| Pending Finance Approval|.
+
+*  FREE it_body.
+*  wa_body-line = '<HTML><BODY>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">Dear Sir/ Madam,</font></p><br>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">The following BoE request has been approved by the Checker and requires Finance action:</font></p>'.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TABLE WIDTH=90% cellpadding=7>'. APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>BoE Request No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = |<TD align="left" width=30%>{ gs_req-reqno ALPHA = OUT }</TD></TR>|.   "this line is changed - Req No bina zeros
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>LC No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' gs_req-lcintnum '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  amout = gs_req-totamt.
+*  CONDENSE amout.
+*  wa_body-line = '<TR><TH align="left" width=15%>Total Amount</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' amout '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '</TABLE><BR>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<P font size="4">Note: This is system generated email. Please do not reply.</P><BR>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = '</BODY></HTML>'. APPEND wa_body TO it_body.
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  BOE_POSTED_BODY (Finance posted -> notify requester)
+*&---------------------------------------------------------------------*
+FORM boe_posted_body USING p_boedoc TYPE belnr_d.   "this FORM is changed - common detail mail
+  DATA: lv_by    TYPE string,
+        lv_lvl   TYPE string,             "this line is new added - CR-4
+        lv_intro TYPE string.
+  CHECK it_mail_id IS NOT INITIAL.
+  PERFORM get_user_fullname USING sy-uname CHANGING lv_by.
+  PERFORM zbm_level_name USING gv_level space CHANGING lv_lvl.      "this line is new added - CR-4
+  lv_intro = |The following BoE request has been approved and posted by { lv_by } ({ lv_lvl }).|.
+* this block is new added - 30.11.2026: excess material vendor par open rehta hai
+  IF gs_req-excess_amt > 0.
+    DATA: lv_exc_txt TYPE char20.
+    WRITE gs_req-excess_amt TO lv_exc_txt CURRENCY gs_req-waers.
+    CONDENSE lv_exc_txt.
+    lv_intro = |{ lv_intro } Excess material { lv_exc_txt } { gs_req-waers } was not taken in the BoE and remains open on the vendor account (due { gs_req-zfbdt DATE = USER }).|.
+  ENDIF.
+  PERFORM build_boe_mail USING 'Posted' lv_intro space p_boedoc.
+ENDFORM.
+
+* this FORM is removed - purana version, upar naya hai
+*FORM boe_posted_body USING p_boedoc TYPE belnr_d.
+*  CHECK it_mail_id IS NOT INITIAL.
+** this line is changed - subject chhota (50 char mein kat raha tha), Req No bina zeros
+*  gv_mail_sub = |BoE Req { gs_req-reqno ALPHA = OUT } \| LC { gs_req-lcintnum } \| Posted Successfully|.
+
+*  FREE it_body.
+*  wa_body-line = '<HTML><BODY>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">Dear Sir/ Madam,</font></p><br>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">Your BoE request has been approved and posted by Site:</font></p>'.   "this line is changed - post Site karta hai, Finance nahi
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TABLE WIDTH=90% cellpadding=7>'. APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>BoE Request No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = |<TD align="left" width=30%>{ gs_req-reqno ALPHA = OUT }</TD></TR>|.   "this line is changed - Req No bina zeros
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>LC No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' gs_req-lcintnum '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>Posted BoE Document</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' p_boedoc '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '</TABLE><BR>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<P font size="4">Note: This is system generated email. Please do not reply.</P><BR>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = '</BODY></HTML>'. APPEND wa_body TO it_body.
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  BOE_REJECTED_BODY (Reject -> notify requester)
+*&---------------------------------------------------------------------*
+FORM boe_rejected_body USING p_reason TYPE zlc_boe_req-rej_reason.   "this FORM is changed - common detail mail
+  DATA: lv_by    TYPE string,
+        lv_lvl   TYPE string,             "this line is new added - CR-4
+        lv_intro TYPE string.
+  CHECK it_mail_id IS NOT INITIAL.
+  PERFORM get_user_fullname USING sy-uname CHANGING lv_by.
+  PERFORM zbm_level_name USING gv_level space CHANGING lv_lvl.      "this line is new added - CR-4
+  lv_intro = |<font color="red"><b>The following BoE request has been REJECTED by { lv_by } ({ lv_lvl }).</b></font> | &&
+             |Reason: <b>{ p_reason }</b>. Please correct it and resubmit using Edit in T-code ZBOE_AP.|.
+  PERFORM build_boe_mail USING 'Rejected' lv_intro p_reason space.
+ENDFORM.
+
+* this FORM is removed - purana version, upar naya hai
+*FORM boe_rejected_body USING p_reason TYPE zlc_boe_req-rej_reason.
+*  CHECK it_mail_id IS NOT INITIAL.
+** this line is changed - subject chhota (50 char mein kat raha tha), Req No bina zeros
+*  gv_mail_sub = |BoE Req { gs_req-reqno ALPHA = OUT } \| LC { gs_req-lcintnum } \| Rejected|.
+
+*  FREE it_body.
+*  wa_body-line = '<HTML><BODY>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4">Dear Sir/ Madam,</font></p><br>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<p><font size="4" color="red"><b>Your BoE request has been REJECTED:</b></font></p>'.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TABLE WIDTH=90% cellpadding=7>'. APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>BoE Request No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = |<TD align="left" width=30%>{ gs_req-reqno ALPHA = OUT }</TD></TR>|.   "this line is changed - Req No bina zeros
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>LC No.</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' gs_req-lcintnum '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>Rejected By</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' sy-uname '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '<TR><TH align="left" width=15%>Reason</TH><TD align="Center" width=5%> : </TD>'.
+*  APPEND wa_body TO it_body.
+*  CONCATENATE '<TD align="left" width=30%>' p_reason '</TD></TR>' INTO wa_body-line.
+*  APPEND wa_body TO it_body.
+
+*  wa_body-line = '</TABLE><BR>'. APPEND wa_body TO it_body.
+*  wa_body-line = '<P font size="4">Note: This is system generated email. Please do not reply.</P><BR>'.
+*  APPEND wa_body TO it_body.
+*  wa_body-line = '</BODY></HTML>'. APPEND wa_body TO it_body.
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  SEND_BOE_APPR_MAIL
+*&---------------------------------------------------------------------*
+FORM send_boe_appr_mail.                 "this FORM is changed - ZIFM_COM_9001 ki jagah CL_BCS (LC mail jaisa), BoE attachments ke saath
+  DATA: lo_send   TYPE REF TO cl_bcs,
+        lo_doc    TYPE REF TO cl_document_bcs,
+        lo_rec    TYPE REF TO if_recipient_bcs,
+        lo_sender TYPE REF TO cl_sapuser_bcs,
+        lx_bcs    TYPE REF TO cx_bcs,
+        lt_att    TYPE TABLE OF zlc_boe_attach,
+        lt_bin    TYPE solix_tab,
+        lv_xstr   TYPE xstring,
+        lv_blen   TYPE i,
+        lv_size   TYPE so_obj_len,
+        lv_fname  TYPE sood-objdes,
+        lv_name   TYPE char120,
+        lv_ext    TYPE soodk-objtp,
+        lv_pos    TYPE i,
+        lv_sent   TYPE abap_bool.
+
+  CHECK it_mail_id IS NOT INITIAL.
+  SORT it_mail_id BY email cc.                       "TO (cc = space) pehle
+  DELETE ADJACENT DUPLICATES FROM it_mail_id COMPARING email.
+
+* maker ne BoE ke saath jo files lagayi (ZLC_BOE_ATTACH)
+  SELECT * FROM zlc_boe_attach INTO TABLE lt_att
+    WHERE bukrs    = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum
+      AND reqno    = gs_req-reqno
+      AND del      = space.
+
+  TRY.
+      lo_send = cl_bcs=>create_persistent( ).
+      lo_doc  = cl_document_bcs=>create_document(
+                  i_type    = 'HTM'
+                  i_text    = it_body
+                  i_subject = gv_mail_sub ).
+
+      LOOP AT lt_att INTO DATA(ls_att).
+        CLEAR: lt_bin, lv_ext, lv_pos.
+        lv_xstr = ls_att-file_content.
+        lv_blen = xstrlen( lv_xstr ).
+        CHECK lv_blen > 0.
+        CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+          EXPORTING
+            buffer     = lv_xstr
+          TABLES
+            binary_tab = lt_bin.
+        lv_name = ls_att-file_name.
+        FIND ALL OCCURRENCES OF '.' IN lv_name MATCH OFFSET lv_pos.
+        IF sy-subrc = 0.
+          lv_pos = lv_pos + 1.
+          lv_ext = lv_name+lv_pos(3).
+          TRANSLATE lv_ext TO UPPER CASE.
+        ELSE.
+          lv_ext = 'BIN'.
+        ENDIF.
+        lv_size  = lv_blen.
+        lv_fname = ls_att-file_name.
+        lo_doc->add_attachment(
+          i_attachment_type    = lv_ext
+          i_attachment_subject = lv_fname
+          i_attachment_size    = lv_size
+          i_att_content_hex    = lt_bin ).
+      ENDLOOP.
+
+      lo_send->set_document( lo_doc ).
+      lo_sender = cl_sapuser_bcs=>create( sy-uname ).
+      lo_send->set_sender( lo_sender ).
+
+      LOOP AT it_mail_id INTO wa_mail_id.
+        CHECK wa_mail_id-email IS NOT INITIAL.
+        lo_rec = cl_cam_address_bcs=>create_internet_address( wa_mail_id-email ).
+        IF wa_mail_id-cc = 'X'.
+          lo_send->add_recipient( i_recipient = lo_rec  i_copy = 'X' ).
+        ELSE.
+          lo_send->add_recipient( i_recipient = lo_rec ).
+        ENDIF.
+      ENDLOOP.
+
+      lo_send->set_send_immediately( 'X' ).
+      lv_sent = lo_send->send( i_with_error_screen = 'X' ).
+      IF lv_sent = abap_true.
+        COMMIT WORK.
+      ENDIF.
+
+    CATCH cx_bcs INTO lx_bcs.
+      MESSAGE 'BoE mail could not be sent (check SOST / SU01 email).' TYPE 'S' DISPLAY LIKE 'W'.
+  ENDTRY.
+ENDFORM.
+
+* this FORM is removed - purana version, upar naya hai
+*FORM send_boe_appr_mail.
+*  CHECK it_mail_id IS NOT INITIAL.
+*  CALL FUNCTION 'ZIFM_COM_9001'
+*    EXPORTING
+*      i_type         = 'HTM'
+*      i_message_body = it_body
+*      i_subject      = gv_mail_sub
+*    TABLES
+*      i_email_id     = it_mail_id
+*    EXCEPTIONS
+*      ex_sender      = 1
+*      OTHERS         = 2.
+*  IF sy-subrc = 0.
+*    COMMIT WORK.
+*  ENDIF.
+*ENDFORM.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+CONTROLS: tc3 TYPE TABLEVIEW USING SCREEN 300.
+
+DATA: BEGIN OF t_view_itm OCCURS 0,
+        belnr     TYPE zlc_boe_req_itm-belnr,
+        buzei     TYPE zlc_boe_req_itm-buzei,
+        gjahr     TYPE zlc_boe_req_itm-gjahr,
+        ebeln     TYPE zlc_boe_req_itm-ebeln,
+        wrbtr     TYPE zlc_boe_req_itm-wrbtr,
+        boe_amt   TYPE zlc_boe_req_itm-boe_amt,
+        waers     TYPE zlc_boe_req_itm-waers,
+        po_remark TYPE zlc_boe_req_itm-po_remark,
+        xblnr     TYPE bkpf-xblnr,                  "this line is new added - Vendor Invoice No (MIRO Reference)
+        bldat     TYPE bkpf-bldat,                  "this line is new added - 06.12.2026 Invoice Date (create screen jaisa)
+      END OF t_view_itm.
+
+DATA: gv_view_vendor_name TYPE lfa1-name1,
+      gv_view_lc_real     TYPE zicg_ta_mmlcappl-lcrealamt,
+      gv_view_reqno       TYPE char12,           "this line is new added - screen 300 Req No (bina zeros)
+      gv_view_lines       TYPE i.
+* this block is new added - 28.11.2026 (meeting): screen 300 par LC Real ke
+* saath Already Used (is LC ki saari non-rejected BoE, ye wali bhi), LC Balance, Site
+DATA: gv_view_lc_used     TYPE zicg_ta_mmlcappl-lcrealamt,
+      gv_view_lc_bal      TYPE zicg_ta_mmlcappl-lcrealamt,
+*      gv_view_site        TYPE char25.        "this line is changed - 06.12.2026 site naam kat raha tha
+      gv_view_site        TYPE char30.         "this line is new added - 06.12.2026 (T001W-NAME1 = 30)
+DATA: gv_view_lcdt        TYPE zicg_ta_mmlcappl-lcdocdt.   "this line is new added - 28.11.2026: 31C External LC Date (LC live date)
+* this block is new added - 06.12.2026: create screen (200) jaisa House Bank + Usance
+DATA: gv_view_hbank       TYPE char40,
+      gv_view_usance      TYPE char60.
+
+DATA: ok_code TYPE sy-ucomm.       " this line is new added - screen 300 ke OK-Code field ke liye
+
+*&---------------------------------------------------------------------*
+*&  Form  OPEN_REQUEST_VIEW
+*&  Loads the selected request's header + item detail into screen
+*&  300 (read-only review screen) before the Approve/Reject decision
+*&  popup is shown.
+*&---------------------------------------------------------------------*
+FORM open_request_view.
+
+  CLEAR: gv_view_vendor_name, gv_view_lc_real.
+  CLEAR gv_300_act.                    "this line is new added
+  MOVE-CORRESPONDING gs_req TO zlc_boe_req.   "this line is new added - screen 300 ke ZLC_BOE_REQ-* fields (Req No) bhi bhare
+  gv_view_reqno = |{ condense( |{ gs_req-reqno ALPHA = OUT }| ) }|.   "this line is new added - screen 300 field GV_VIEW_REQNO
+  REFRESH t_view_itm.
+
+  SELECT SINGLE name1 FROM lfa1 INTO gv_view_vendor_name
+    WHERE lifnr = gs_req-lifnr.
+
+* this block is changed - LATEST LC version ka amount
+  DATA: lv_ver_v TYPE zicg_ta_mmlcappl-versb.
+  CLEAR lv_ver_v.
+  SELECT MAX( versb ) FROM zicg_ta_mmlcappl INTO lv_ver_v
+    WHERE bukrs = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum.
+*  SELECT SINGLE lcrealamt FROM zicg_ta_mmlcappl INTO gv_view_lc_real   "this line is changed - 28.11.2026 31C date bhi
+  CLEAR gv_view_lcdt.
+*  SELECT SINGLE lcrealamt lcdocdt FROM zicg_ta_mmlcappl     "this block is changed - 06.12.2026 House Bank + Usance bhi
+*    INTO (gv_view_lc_real, gv_view_lcdt)
+*    WHERE bukrs = gs_req-bukrs
+*      AND lcintnum = gs_req-lcintnum
+*      AND versb    = lv_ver_v.
+  DATA: lv_hbkid_v TYPE zicg_ta_mmlcappl-hbkid,
+        lv_usnc_v  TYPE zicg_ta_mmlcappl-usance_drafts,
+        lv_usnd_v  TYPE zicg_ta_mmlcappl-zzusnc_days,
+        lv_hbtx_v  TYPE t012t-text1,
+        lv_usstr_v TYPE string,
+        lv_usdi_v  TYPE i.
+  CLEAR: gv_view_hbank, gv_view_usance, lv_hbkid_v, lv_usnc_v, lv_usnd_v, lv_hbtx_v.
+  SELECT SINGLE lcrealamt lcdocdt hbkid usance_drafts zzusnc_days FROM zicg_ta_mmlcappl
+    INTO (gv_view_lc_real, gv_view_lcdt, lv_hbkid_v, lv_usnc_v, lv_usnd_v)
+    WHERE bukrs = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum
+      AND versb    = lv_ver_v.
+  IF lv_hbkid_v IS NOT INITIAL.
+    SELECT SINGLE text1 FROM t012t INTO lv_hbtx_v
+      WHERE bukrs = gs_req-bukrs AND hbkid = lv_hbkid_v AND spras = sy-langu.
+    gv_view_hbank = |{ lv_hbkid_v } { lv_hbtx_v }|.
+  ENDIF.
+  lv_usstr_v = lv_usnc_v.
+  CONDENSE lv_usstr_v.
+  lv_usdi_v = lv_usnd_v.
+  IF lv_usdi_v > 0.
+    gv_view_usance = |{ lv_usstr_v } ({ lv_usdi_v } days)|.
+  ELSE.
+    gv_view_usance = lv_usstr_v.
+  ENDIF.
+
+* this block is new added - 28.11.2026: Already Used / LC Balance / Site
+  DATA: lv_used_v TYPE zlc_boe_req-totamt,
+        lv_site_v TYPE t001w-name1.
+  CLEAR: gv_view_lc_used, gv_view_lc_bal, gv_view_site, lv_used_v, lv_site_v.
+*  SELECT SUM( totamt ) FROM zlc_boe_req INTO lv_used_v          "this block is changed - 28.11.2026 BOE_ACC
+*    WHERE bukrs    = gs_req-bukrs
+*      AND lcintnum = gs_req-lcintnum
+*      AND status  <> '04'.
+  PERFORM zbr_lc_used USING gs_req-bukrs gs_req-lcintnum CHANGING lv_used_v.
+  gv_view_lc_used = lv_used_v.
+  gv_view_lc_bal  = gv_view_lc_real - gv_view_lc_used.
+  IF gs_req-werks IS NOT INITIAL.
+    SELECT SINGLE name1 FROM t001w INTO lv_site_v WHERE werks = gs_req-werks.
+  ENDIF.
+  IF lv_site_v IS INITIAL.
+    lv_site_v = gs_req-site_name.
+  ENDIF.
+  gv_view_site = lv_site_v.
+
+  SELECT belnr buzei gjahr ebeln wrbtr boe_amt waers po_remark
+    FROM zlc_boe_req_itm
+    INTO CORRESPONDING FIELDS OF TABLE t_view_itm     "this line is changed - XBLNR column add hua, isliye CORRESPONDING
+    WHERE bukrs    = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum
+      AND reqno    = gs_req-reqno.
+
+* this block is new added - Vendor Invoice No (MIRO Reference) har
+* invoice ka. BKPF se, kyunki posting ke baad invoice BSIK mein nahi rehta
+  LOOP AT t_view_itm.
+*    SELECT SINGLE xblnr FROM bkpf INTO t_view_itm-xblnr     "this line is changed - 06.12.2026 Invoice Date bhi
+    SELECT SINGLE xblnr bldat FROM bkpf INTO (t_view_itm-xblnr, t_view_itm-bldat)
+      WHERE bukrs = gs_req-bukrs
+        AND belnr = t_view_itm-belnr
+        AND gjahr = t_view_itm-gjahr.
+    MODIFY t_view_itm.
+  ENDLOOP.
+
+  DESCRIBE TABLE t_view_itm LINES gv_view_lines.
+  tc3-lines = gv_view_lines.
+
+* this line is changed - popup laptop ki SAP window se bada ho to bahar
+* wala vertical scroll aata hai. Screen 300 ab 24 lines ki (SE51), popup bhi 24
+*  CALL SCREEN 300 STARTING AT 5 1
+*                  ENDING   AT 128 21.       "this line is changed - 24 se 21, screen 300 occupied 20 lines (button ke upar khaali gap hataya)
+* this line is changed - 06.12.2026: LC jaisi poori screen (popup nahi),
+* buttons upar application toolbar mein. Screen 300 type = Normal (SE80).
+  CALL SCREEN 300.
+
+ENDFORM.
+
+MODULE status_0300 OUTPUT.
+* this block is changed - sirf wahi button jo is user + status ke liye ho
+  DATA: lt_excl_300 TYPE TABLE OF sy-ucomm,
+        lv_can_300  TYPE c.
+
+  REFRESH lt_excl_300.
+  PERFORM can_act CHANGING lv_can_300.
+
+*  IF NOT ( gv_level = c_maker_lvl AND gs_req-status = '04' ).     "this line is changed - 28.11.2026 draft bhi Edit
+*  IF NOT ( gv_level = c_maker_lvl AND ( gs_req-status = '04' OR gs_req-status = '00' ) ).   "this block is changed - 06.12.2026 Edit button hataya (draft/rejected seedha edit mode)
+*    APPEND 'ZEDT' TO lt_excl_300.
+*  ENDIF.
+  APPEND 'ZEDT' TO lt_excl_300.
+  IF lv_can_300 IS INITIAL.
+    APPEND 'ZAPR' TO lt_excl_300.
+    APPEND 'ZREJ' TO lt_excl_300.
+    APPEND 'ZPST' TO lt_excl_300.
+  ELSEIF gv_is_final = 'X'.
+    APPEND 'ZAPR' TO lt_excl_300.          "Site: Post / Reject
+  ELSE.
+    APPEND 'ZPST' TO lt_excl_300.          "Checker / Finance: Approve / Reject
+  ENDIF.
+
+  SET PF-STATUS 'S300' EXCLUDING lt_excl_300.
+  SET TITLEBAR 'T300' WITH gv_view_reqno gs_req-lcintnum.   "this line is new added - title: BoE Request &1 - LC &2 (SE80 GUI Title T300)
+
+* this block is new added - header sirf dekhne ke liye (input box nahi)
+  LOOP AT SCREEN.
+    screen-input = 0.
+    MODIFY SCREEN.
+  ENDLOOP.
+
+* this block is new added - table (TC3) ke saare columns bhi sirf dekhne ke liye
+  DATA: ls_tc3_col LIKE LINE OF tc3-cols.
+  LOOP AT tc3-cols INTO ls_tc3_col.
+    ls_tc3_col-screen-input = 0.
+    MODIFY tc3-cols FROM ls_tc3_col.
+  ENDLOOP.
+ENDMODULE.
+
+MODULE user_command_0300 INPUT.
+  CASE ok_code.
+    WHEN 'ATT4'.
+      CLEAR ok_code.
+      gv_att_bukrs    = gs_req-bukrs.
+      gv_att_lcintnum = gs_req-lcintnum.
+      gv_att_reqno    = gs_req-reqno.
+      PERFORM open_attachments_view.
+    WHEN 'ZONOTE'.                         "this block is new added - 06.12.2026 Office Note ab andar (pehle list toolbar par)
+      CLEAR ok_code.
+      PERFORM zbn_show_office_note USING gs_req-bukrs gs_req-lcintnum gs_req-reqno.
+    WHEN 'ZSLIP'.                          "this block is new added - 06.12.2026 BoE Slip (LC Request Slip jaisa)
+      CLEAR ok_code.
+      SUBMIT zlc_boe_slip
+        WITH p_bukrs = gs_req-bukrs
+        WITH p_lcno  = gs_req-lcintnum
+        WITH p_reqno = gs_req-reqno
+        AND RETURN.
+    WHEN 'ZAPR' OR 'ZREJ' OR 'ZPST' OR 'ZEDT'.   "this block is new added - action screen 300 se
+      gv_300_act = ok_code.
+      CLEAR ok_code.
+      LEAVE TO SCREEN 0.                    "300 band, action USER_COMMAND mein (DO_REQ_ACTION)
+    WHEN 'CLOSE3' OR 'BACK' OR 'EXIT' OR 'CANC' OR 'CANCEL'.   "this line is changed - title bar X (F12 = CANCEL) se bhi band
+      CLEAR ok_code.
+      LEAVE TO SCREEN 0.
+    WHEN OTHERS.
+      CLEAR ok_code.
+  ENDCASE.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& this block is new added - 06.12.2026: BoE list screen 500 (SE80, Normal)
+*& Upar filter (poori width, 4 column), neeche ALV (docking container).
+*& Pehle ye selection screen 1100 tha - wahan max ~80 column hi milte the.
+*& GUI status S500 (S300 ki copy + ZCRE Create BoE, ZDDL Delete Draft),
+*& title T500. Buttons role ke hisaab se (pehle SET_FUNCTIONS jaisa).
+*&---------------------------------------------------------------------*
+MODULE status_0500 OUTPUT.
+  DATA: lt_excl_500 TYPE TABLE OF sy-ucomm.
+
+  REFRESH lt_excl_500.
+  APPEND 'CLOSE3' TO lt_excl_500.           "screen 300 wale buttons yahan nahi
+  APPEND 'ATT4'   TO lt_excl_500.
+  APPEND 'ZSLIP'  TO lt_excl_500.
+  APPEND 'ZONOTE' TO lt_excl_500.
+  APPEND 'ZEDT'   TO lt_excl_500.           "this line is new added - 06.12.2026 Edit button hataya (Req No click = edit)
+
+  IF gv_level = c_maker_lvl.                "Maker: Create / Delete Draft
+    APPEND 'ZAPR' TO lt_excl_500.
+    APPEND 'ZREJ' TO lt_excl_500.
+    APPEND 'ZPST' TO lt_excl_500.
+  ELSE.
+    APPEND 'ZCRE' TO lt_excl_500.
+    APPEND 'ZEDT' TO lt_excl_500.
+    APPEND 'ZDDL' TO lt_excl_500.
+    IF gv_is_final = 'X'.                   "Site: Post / Reject
+      APPEND 'ZAPR' TO lt_excl_500.
+    ELSE.                                   "Checker / Finance: Approve / Reject
+      APPEND 'ZPST' TO lt_excl_500.
+    ENDIF.
+  ENDIF.
+  IF gv_is_final <> 'X'.                    "this line is new added - 07.12.2026 D18: Link DN sirf Site
+    APPEND 'ZLDN' TO lt_excl_500.
+  ENDIF.
+
+  SET PF-STATUS 'S500' EXCLUDING lt_excl_500.
+*  SET TITLEBAR 'T500'.
+* this block is changed - 06.12.2026: title mein user ka role (BG jaisa),
+* jaise "BoE Requests - FINANCE". Naam ZBOE_REL_LVL-REL_NAME se.
+  DATA: ls_lvl_500  TYPE zboe_rel_lvl,
+        lv_role_500 TYPE string.
+  CLEAR lv_role_500.
+  READ TABLE gt_lvl INTO ls_lvl_500 WITH KEY rel_seq = gv_level.
+  IF sy-subrc = 0 AND ls_lvl_500-rel_name IS NOT INITIAL.
+    lv_role_500 = ls_lvl_500-rel_name.
+  ELSEIF gv_level = c_maker_lvl.
+    lv_role_500 = 'Maker'.
+  ELSE.
+    lv_role_500 = |Level { gv_level }|.
+  ENDIF.
+  SET TITLEBAR 'T500' WITH lv_role_500.
+
+  PERFORM set_list_values.
+  PERFORM build_grid.
+ENDMODULE.
+
+MODULE user_command_0500 INPUT.
+  DATA: lv_uc_500 TYPE sy-ucomm.
+
+  lv_uc_500 = ok_code.
+  CLEAR ok_code.
+
+  CASE lv_uc_500.
+    WHEN 'BACK' OR 'EXIT' OR 'CANC' OR 'CANCEL'.
+      LEAVE TO SCREEN 0.
+*   naye button codes -> purane SEL_USER_COMMAND codes (logic wahi)
+    WHEN 'ZCRE'.
+      lv_uc_500 = 'FC01'.
+    WHEN 'ZEDT'.
+      lv_uc_500 = 'FC02'.
+    WHEN 'ZDDL' OR 'ZAPR'.                  "Maker ka FC03 = Delete Draft, approver ka = Approve
+      lv_uc_500 = 'FC03'.
+    WHEN 'ZREJ'.
+      lv_uc_500 = 'FC04'.
+    WHEN 'ZPST'.
+      lv_uc_500 = 'FC05'.
+    WHEN 'ZSRC' OR 'ZRST' OR space.         "Search / Reset / Enter
+    WHEN 'ZLDN'.                            "this line is new added - 07.12.2026 D18 Link DN (Site)
+    WHEN OTHERS.
+      RETURN.                               "ALV event (double click) waghaira - kuch nahi
+  ENDCASE.
+
+  PERFORM sel_user_command USING lv_uc_500.
+ENDMODULE.
+
+
+
+
+*&---------------------------------------------------------------------*
+*&  Form  OPEN_ATTACHMENTS_VIEW
+*&  Display-only attachment review for Checker/Finance. Caller must
+*&  set gv_att_bukrs/gv_att_lcintnum/gv_att_reqno before calling.
+*&---------------------------------------------------------------------*
+FORM open_attachments_view.
+
+  PERFORM fetch_attachments.
+  CALL SCREEN 400 STARTING AT 20 5
+                  ENDING   AT 80 20.       "this line is changed - 120 se 80, table ~55 col ki hai (right side ka khaali hissa hataya)
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  Form  FETCH_ATTACHMENTS
+*&  Loads the non-deleted attachments for this request into t_attach
+*&---------------------------------------------------------------------*
+FORM fetch_attachments.
+
+  DATA: lt_raw TYPE TABLE OF zlc_boe_attach.
+
+  REFRESH t_attach.
+
+  SELECT * FROM zlc_boe_attach INTO TABLE lt_raw
+    WHERE bukrs    = gv_att_bukrs
+      AND lcintnum = gv_att_lcintnum
+      AND reqno    = gv_att_reqno
+      AND del      = space.
+
+  LOOP AT lt_raw INTO DATA(ls_raw).
+    CLEAR t_attach.
+    t_attach-rel_seq   = ls_raw-rel_seq.
+    t_attach-file_name = ls_raw-file_name.
+    APPEND t_attach.
+  ENDLOOP.
+
+  DESCRIBE TABLE t_attach LINES gv_att_lines.
+  tc4-lines = gv_att_lines.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*&  MODULE  STATUS_0400  OUTPUT
+*&---------------------------------------------------------------------*
+MODULE status_0400 OUTPUT.
+  SET PF-STATUS 'S400'.
+  SET TITLEBAR 'T400' WITH gv_view_reqno gs_req-lcintnum.   "this line is changed - title: Attachments - BoE Request &1 - LC &2 (SE80 GUI Title T400 is program mein)
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*&  MODULE  GET_ATTACH_SELE  INPUT
+*&  Captures the Sel checkbox from the table control
+*&---------------------------------------------------------------------*
+MODULE get_attach_sele INPUT.
+  MODIFY t_attach INDEX tc4-current_line TRANSPORTING sel.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*&  MODULE  USER_COMMAND_0400  INPUT
+*&---------------------------------------------------------------------*
+MODULE user_command_0400 INPUT.
+
+  CASE ok_code.
+
+    WHEN 'DISPATT'.
+      CLEAR ok_code.
+      PERFORM display_attachment.
+
+    WHEN 'CLOSE4' OR 'BACK' OR 'EXIT' OR 'CANC' OR 'CANCEL'.   "this line is changed - title bar X (F12 = CANCEL) se bhi band
+      CLEAR ok_code.
+      LEAVE TO SCREEN 0.
+
+    WHEN OTHERS.
+      CLEAR ok_code.
+
+  ENDCASE.
+
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*&  Form  DISPLAY_ATTACHMENT
+*&  Downloads the selected file to a local temp folder and opens it
+*&---------------------------------------------------------------------*
+FORM display_attachment.
+
+  DATA: ls_sel    TYPE zlc_boe_attach,
+        lv_files  TYPE string,
+        l_len     TYPE i,
+        l_xstring TYPE xstring.
+
+  READ TABLE t_attach WITH KEY sel = 'X' INTO DATA(ls_row).
+  IF sy-subrc <> 0.
+    MESSAGE 'Please select a file to display.' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE * FROM zlc_boe_attach INTO ls_sel
+    WHERE bukrs    = gv_att_bukrs
+      AND lcintnum = gv_att_lcintnum
+      AND reqno    = gv_att_reqno
+      AND rel_seq  = ls_row-rel_seq.
+
+  IF sy-subrc <> 0.
+    MESSAGE 'File not found.' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  l_xstring = ls_sel-file_content.
+  FREE lt_pdf.
+
+  CALL FUNCTION 'ENH_XSTRING_TO_TAB'
+    EXPORTING
+      im_xstring = l_xstring
+    IMPORTING
+      ex_data    = lt_pdf
+      ex_leng    = l_len.
+
+  IF lt_pdf[] IS NOT INITIAL.
+    lv_files = ls_sel-file_name.
+
+    CALL METHOD cl_gui_frontend_services=>show_document
+      EXPORTING
+        document_name         = lv_files
+        mime_type             = ''
+        data_length           = l_len
+      CHANGING
+        document_data         = lt_pdf
+      EXCEPTIONS
+        cntl_error            = 1
+        error_no_gui          = 2
+        bad_parameter         = 3
+        error_writing_data    = 4
+        error_starting_viewer = 5
+        unknown_mime_type     = 6
+        not_supported_by_gui  = 7
+        access_denied         = 8
+        no_authority          = 9
+        OTHERS                = 10.
+
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not open the document.' TYPE 'I'.
+    ENDIF.
+  ELSE.
+    MESSAGE 'This attachment has no content stored.' TYPE 'I'.
+  ENDIF.
+
+ENDFORM.
+
+
+*FORM display_attachment.
+*
+*  DATA: ls_sel     TYPE zlc_boe_attach,
+*        lv_temp    TYPE string,
+*        lt_data    TYPE TABLE OF x255,
+*        lv_len     TYPE i.
+*
+*  READ TABLE t_attach WITH KEY sel = 'X' INTO DATA(ls_row).
+*  IF sy-subrc <> 0.
+*    MESSAGE 'Please select a file to display.' TYPE 'I'.
+*    RETURN.
+*  ENDIF.
+*
+*  SELECT SINGLE * FROM zlc_boe_attach INTO ls_sel
+*    WHERE bukrs    = gv_att_bukrs
+*      AND lcintnum = gv_att_lcintnum
+*      AND reqno    = gv_att_reqno
+*      AND rel_seq  = ls_row-rel_seq.
+*
+*  IF sy-subrc <> 0.
+*    MESSAGE 'File not found.' TYPE 'I'.
+*    RETURN.
+*  ENDIF.
+*
+*  CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+*    EXPORTING
+*      buffer        = ls_sel-file_content
+*    IMPORTING
+*      output_length = lv_len
+*    TABLES
+*      binary_tab    = lt_data.
+*
+*  cl_gui_frontend_services=>get_temp_directory(
+*    CHANGING temp_dir = lv_temp ).
+*  CONCATENATE lv_temp '\' ls_sel-file_name INTO lv_temp.
+*
+*  CALL METHOD cl_gui_frontend_services=>gui_download
+*    EXPORTING
+*      filename = lv_temp
+*      filetype = 'BIN'
+*    CHANGING
+*      data_tab = lt_data
+*    EXCEPTIONS
+*      OTHERS   = 1.
+*
+*  cl_gui_frontend_services=>execute(
+*    EXPORTING document = lv_temp
+*    EXCEPTIONS OTHERS = 1 ).
+*
+*ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form LOAD_LEVELS                               "this FORM is new added
+*& Levels ke naam (Pending With), user ka level final hai ya nahi, aur
+*& final (Site) user ke plants.
+*&---------------------------------------------------------------------*
+FORM load_levels.
+  DATA: lt_werks TYPE TABLE OF werks_d,
+        ls_werks LIKE LINE OF gt_site_werks.
+
+  SELECT * FROM zboe_rel_lvl INTO TABLE gt_lvl.
+  PERFORM check_if_final USING gv_level CHANGING gv_is_final.
+
+  REFRESH gt_site_werks.
+  IF gv_is_final = 'X' OR gv_is_site = 'X'.        "this line is changed - Step 3
+    SELECT werks FROM zboe_site_user INTO TABLE lt_werks
+      WHERE uname = sy-uname.
+    LOOP AT lt_werks INTO DATA(lv_w).
+      CLEAR ls_werks.
+      ls_werks-sign   = 'I'.
+      ls_werks-option = 'EQ'.
+      ls_werks-low    = lv_w.
+      APPEND ls_werks TO gt_site_werks.
+    ENDLOOP.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form SET_PF_STATUS                             "this FORM is new added
+*& GUI status ZBOE_LIST; buttons role ke hisaab se:
+*& Maker = Create / Edit, approver = Approve / Reject, final = Post / Reject
+*&---------------------------------------------------------------------*
+FORM set_pf_status USING rt_extab TYPE slis_t_extab.
+  DATA: lt_excl TYPE slis_t_extab,
+        ls_excl TYPE slis_extab.
+
+  lt_excl = rt_extab.
+  IF gv_level = c_maker_lvl.
+    ls_excl-fcode = 'ZAPR'. APPEND ls_excl TO lt_excl.
+    ls_excl-fcode = 'ZREJ'. APPEND ls_excl TO lt_excl.
+    ls_excl-fcode = 'ZPST'. APPEND ls_excl TO lt_excl.
+  ELSE.
+    ls_excl-fcode = 'ZCRE'. APPEND ls_excl TO lt_excl.
+    ls_excl-fcode = 'ZEDT'. APPEND ls_excl TO lt_excl.
+    IF gv_is_final = 'X'.
+      ls_excl-fcode = 'ZAPR'. APPEND ls_excl TO lt_excl.
+    ELSE.
+      ls_excl-fcode = 'ZPST'. APPEND ls_excl TO lt_excl.
+    ENDIF.
+  ENDIF.
+
+  SET PF-STATUS 'ZBOE_LIST' EXCLUDING lt_excl.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_SEL_ROW                               "this FORM is new added
+*& Button ke liye row: select box wali ek row, warna cursor wali row
+*&---------------------------------------------------------------------*
+FORM get_sel_row USING    rs_selfield TYPE slis_selfield
+                 CHANGING p_ok        TYPE c.
+  DATA: lv_cnt TYPE i.
+
+  CLEAR: p_ok, gs_req.
+  LOOP AT gt_req TRANSPORTING NO FIELDS WHERE box = 'X'.
+    lv_cnt = lv_cnt + 1.
+  ENDLOOP.
+
+  IF lv_cnt > 1.
+    MESSAGE 'Please select only one request.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ELSEIF lv_cnt = 1.
+    READ TABLE gt_req INTO gs_req WITH KEY box = 'X'.
+    p_ok = 'X'.
+  ELSEIF rs_selfield-tabindex > 0.
+    READ TABLE gt_req INTO gs_req INDEX rs_selfield-tabindex.
+    IF sy-subrc = 0.
+      p_ok = 'X'.
+    ENDIF.
+  ENDIF.
+
+  IF p_ok IS INITIAL.
+    MESSAGE 'Please select a request first.' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form CAN_ACT                                   "this FORM is new added
+*& Kya ye request abhi isi user ke level par pending hai? DB se dobara
+*& padhta hai, taaki do log ek saath ek hi request par action na karein.
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+*& Form DO_REQ_ACTION                             "this FORM is new added
+*& Edit / Approve / Reject / Post - list ke button aur screen 300 ke
+*& button dono yahi FORM chalate hain (GS_REQ pehle se bhara ho)
+*&---------------------------------------------------------------------*
+FORM do_req_action USING p_ucomm TYPE sy-ucomm.
+  DATA: lv_ok  TYPE c,
+        lv_ans TYPE c,
+        lv_q   TYPE string.
+
+  CASE p_ucomm.
+    WHEN 'ZEDT'.
+*      IF gv_level <> c_maker_lvl OR gs_req-status <> '04'.       "this line is changed - 28.11.2026 draft bhi
+      IF gv_level <> c_maker_lvl OR ( gs_req-status <> '04' AND gs_req-status <> '00' ).
+        MESSAGE 'Only a draft or rejected request can be edited.' TYPE 'S' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+      PERFORM run_boe_form USING 'X'.
+
+    WHEN 'ZDDL'.                                 "this block is new added - 28.11.2026 Delete Draft
+      PERFORM delete_draft.
+
+    WHEN 'ZAPR' OR 'ZREJ' OR 'ZPST'.
+      PERFORM can_act CHANGING lv_ok.
+      IF lv_ok IS INITIAL.
+        MESSAGE 'This request is not pending at your level.' TYPE 'S' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+      IF p_ucomm = 'ZREJ'.
+        PERFORM reject_request.
+      ELSE.
+*       this block is changed - Req No bina zeros + vendor + amount, taaki galat row na ho
+        DATA: lv_amt_q TYPE char20.
+*        WRITE gs_req-totamt TO lv_amt_q CURRENCY gs_req-waers.   "this line is changed - 30.11.2026 accepted amount
+        IF gs_req-boe_acc IS NOT INITIAL.
+          WRITE gs_req-boe_acc TO lv_amt_q CURRENCY gs_req-waers.
+        ELSE.
+          WRITE gs_req-totamt TO lv_amt_q CURRENCY gs_req-waers.
+        ENDIF.
+        CONDENSE lv_amt_q.
+        IF p_ucomm = 'ZAPR'.
+          lv_q = |Approve BoE Request { condense( |{ gs_req-reqno ALPHA = OUT }| ) } - { gs_req-name1 } - { lv_amt_q } { gs_req-waers }?|.
+        ELSE.
+          lv_q = |Post BoE Request { condense( |{ gs_req-reqno ALPHA = OUT }| ) } - { gs_req-name1 } - { lv_amt_q } { gs_req-waers } to accounting?|.
+        ENDIF.
+        CALL FUNCTION 'POPUP_TO_CONFIRM'
+          EXPORTING
+            titlebar              = 'BoE Request'
+            text_question         = lv_q
+            text_button_1         = 'Yes'
+            text_button_2         = 'No'
+            display_cancel_button = space
+          IMPORTING
+            answer                = lv_ans.
+        IF lv_ans = '1'.
+          IF p_ucomm = 'ZAPR'.
+            PERFORM checker_approve.
+          ELSE.
+            PERFORM do_boe_posting.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+  ENDCASE.
+ENDFORM.
+
+FORM can_act CHANGING p_ok TYPE c.
+  DATA: lv_status  TYPE zlc_boe_req-status,
+        lv_rel_seq TYPE zlc_boe_req-rel_seq.
+
+  CLEAR p_ok.
+  CHECK gv_level <> c_maker_lvl.
+
+  SELECT SINGLE status rel_seq FROM zlc_boe_req
+    INTO (lv_status, lv_rel_seq)
+    WHERE bukrs    = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum
+      AND reqno    = gs_req-reqno.
+  CHECK sy-subrc = 0.
+  CHECK lv_status = '01' AND lv_rel_seq = gv_level.
+
+  IF gv_is_final = 'X'.
+    IF gt_site_werks IS INITIAL OR gs_req-werks NOT IN gt_site_werks.
+      RETURN.
+    ENDIF.
+  ENDIF.
+
+  p_ok = 'X'.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ASK_DN_WAIVER                    "this FORM is new added - 06.12.2026 D18
+*& BoE bina Debit Note: approver se reason (mandatory). Cancel = khaali.
+*&---------------------------------------------------------------------*
+FORM ask_dn_waiver CHANGING cv_rsn TYPE zlc_boe_req-dn_waive_rsn.
+  DATA: lt_fld TYPE TABLE OF sval,
+        ls_fld TYPE sval,
+        lv_rc  TYPE c.
+
+  CLEAR cv_rsn.
+  CLEAR ls_fld.
+  ls_fld-tabname   = 'ZLC_BOE_REQ'.
+  ls_fld-fieldname = 'DN_WAIVE_RSN'.
+  ls_fld-fieldtext = 'Reason'.
+  ls_fld-field_obl = 'X'.
+  APPEND ls_fld TO lt_fld.
+
+  CALL FUNCTION 'POPUP_GET_VALUES'
+    EXPORTING
+      popup_title     = 'Approve without a booked Debit Note?'
+    IMPORTING
+      returncode      = lv_rc
+    TABLES
+      fields          = lt_fld
+    EXCEPTIONS
+      error_in_fields = 1
+      OTHERS          = 2.
+  IF sy-subrc <> 0 OR lv_rc = 'A'.
+    RETURN.
+  ENDIF.
+  READ TABLE lt_fld INTO ls_fld INDEX 1.
+  cv_rsn = ls_fld-value.
+  CONDENSE cv_rsn.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form LINK_LATE_DN                     "this FORM is new added - 06.12.2026 D18 / 1c
+*& Posted BoE (status 03) jiska Debit Note pending tha: Site user DN ka
+*& MIRO document deta hai -> same ZTEST_BOE_AUTO se special GL L par,
+*& BoE ke saath link (ZICG_TA_MMLCBOE + item row + history 'DN').
+*&---------------------------------------------------------------------*
+FORM link_late_dn.
+  DATA: lt_fld     TYPE TABLE OF sval,
+        ls_fld     TYPE sval,
+        lv_rc      TYPE c,
+        lv_belnr   TYPE bsik-belnr,
+        lv_gjahr   TYPE bsik-gjahr,
+        ls_bsik    TYPE bsik,
+        ls_bsik_l  TYPE bsik,
+        lv_status  TYPE zlc_boe_req-status,
+        lv_dnstat  TYPE zlc_boe_req-dn_stat,
+        lt_used    TYPE TABLE OF zlc_boe_req_itm,
+        ls_used    TYPE zlc_boe_req_itm,
+        lv_ustat   TYPE zlc_boe_req-status,
+        lv_amt_c   TYPE char20,
+        lv_q       TYPE string,
+        lv_ans     TYPE c,
+        lv_bktxt   TYPE bkpf-bktxt,
+        lv_dn_doc  TYPE bkpf-belnr,
+        lv_zeile   TYPE zlc_boe_req_itm-zeile,
+        ls_itm_n   TYPE zlc_boe_req_itm,
+        ls_mmlcboe TYPE zicg_ta_mmlcboe,
+        lv_rm      TYPE char100,
+        lt_rng     TYPE RANGE OF bsik-belnr,
+        ls_rng     LIKE LINE OF lt_rng,
+        lt_log     TYPE TABLE OF abaplist.
+
+  DATA: BEGIN OF lt_amt OCCURS 0,            "same as DO_BOE_POSTING (ZTEST_BOE_AUTO memory)
+          belnr   TYPE bsik-belnr,
+          gjahr   TYPE bsik-gjahr,
+          boe_amt TYPE zlc_boe_req_itm-boe_amt,
+        END OF lt_amt.
+
+* --- sirf Site user, apne plant ki BoE --------------------------------
+  IF gv_is_final <> 'X' OR gt_site_werks IS INITIAL OR gs_req-werks NOT IN gt_site_werks.
+    MESSAGE 'Only the site user of this plant can link a Debit Note.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE status dn_stat FROM zlc_boe_req INTO (lv_status, lv_dnstat)
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+  IF sy-subrc <> 0 OR lv_status <> '03' OR lv_dnstat <> 'P'.
+    MESSAGE 'Link DN is only for a posted BoE whose Debit Note is pending.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+* --- DN document number --------------------------------------------------
+  CLEAR ls_fld.
+  ls_fld-tabname   = 'BSIK'.
+  ls_fld-fieldname = 'BELNR'.
+  ls_fld-fieldtext = 'Debit Note invoice doc'.
+  ls_fld-field_obl = 'X'.
+  APPEND ls_fld TO lt_fld.
+  CLEAR ls_fld.
+  ls_fld-tabname   = 'BSIK'.
+  ls_fld-fieldname = 'GJAHR'.
+  ls_fld-fieldtext = 'Fiscal Year'.
+  ls_fld-value     = gs_req-gjahr.
+  ls_fld-field_obl = 'X'.
+  APPEND ls_fld TO lt_fld.
+
+  CALL FUNCTION 'POPUP_GET_VALUES'
+    EXPORTING
+      popup_title     = 'Link Debit Note to posted BoE'
+    IMPORTING
+      returncode      = lv_rc
+    TABLES
+      fields          = lt_fld
+    EXCEPTIONS
+      error_in_fields = 1
+      OTHERS          = 2.
+  IF sy-subrc <> 0 OR lv_rc = 'A'.
+    RETURN.
+  ENDIF.
+  READ TABLE lt_fld INTO ls_fld INDEX 1.
+  lv_belnr = |{ ls_fld-value ALPHA = IN }|.
+  READ TABLE lt_fld INTO ls_fld INDEX 2.
+  lv_gjahr = ls_fld-value.
+
+* --- open vendor credit item (MIRO invoice) of the BoE vendor -----------
+  SELECT SINGLE * FROM bsik INTO ls_bsik
+    WHERE bukrs = gs_req-bukrs
+      AND lifnr = gs_req-lifnr
+      AND umskz = space
+      AND gjahr = lv_gjahr
+      AND belnr = lv_belnr
+      AND shkzg = 'H'.
+  IF sy-subrc <> 0.
+    MESSAGE |Document { lv_belnr } / { lv_gjahr } is not an open invoice of vendor { gs_req-lifnr }.| TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+* --- kisi aur BoE (rejected ke alawa) mein to nahi -----------------------
+  SELECT * FROM zlc_boe_req_itm INTO TABLE lt_used
+    WHERE bukrs = gs_req-bukrs AND belnr = lv_belnr AND gjahr = lv_gjahr.
+  LOOP AT lt_used INTO ls_used.
+    CLEAR lv_ustat.
+    SELECT SINGLE status FROM zlc_boe_req INTO lv_ustat
+      WHERE bukrs = ls_used-bukrs AND lcintnum = ls_used-lcintnum AND reqno = ls_used-reqno.
+    IF sy-subrc = 0 AND lv_ustat <> '04'.
+      MESSAGE |Document { lv_belnr } is already in BoE Request { condense( |{ ls_used-reqno ALPHA = OUT }| ) }.| TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+  ENDLOOP.
+
+* --- confirm -------------------------------------------------------------
+  WRITE ls_bsik-wrbtr TO lv_amt_c CURRENCY ls_bsik-waers.
+  CONDENSE lv_amt_c.
+  lv_q = |Link Debit Note { lv_belnr } ({ lv_amt_c } { ls_bsik-waers }) to BoE Request | &&
+         |{ condense( |{ gs_req-reqno ALPHA = OUT }| ) } and post it to the BoE account?|.
+  CALL FUNCTION 'POPUP_TO_CONFIRM'
+    EXPORTING
+      titlebar              = 'Link Debit Note'
+      text_question         = lv_q
+      text_button_1         = 'Yes'
+      text_button_2         = 'No'
+      default_button        = '2'
+      display_cancel_button = space
+    IMPORTING
+      answer                = lv_ans.
+  IF lv_ans <> '1'.
+    RETURN.
+  ENDIF.
+
+* --- posting: same program as the BoE posting -----------------------------
+  REFRESH lt_amt.
+  lt_amt-belnr = lv_belnr. lt_amt-gjahr = lv_gjahr. lt_amt-boe_amt = ls_bsik-wrbtr.
+  APPEND lt_amt.
+  ls_rng-sign = 'I'. ls_rng-option = 'EQ'. ls_rng-low = lv_belnr.
+  APPEND ls_rng TO lt_rng.
+
+  EXPORT gt_boe_amt = lt_amt TO MEMORY ID 'ZLC_BOE_ITM'.
+  FREE MEMORY ID 'ZLC_BOE_DOC'.
+
+  IF gs_req-boeno IS NOT INITIAL.
+    lv_bktxt = |BOE { gs_req-boeno } DN|.
+  ELSE.
+    lv_bktxt = |BOE for LC { gs_req-lcintnum } DN|.
+  ENDIF.
+
+  SUBMIT ztest_boe_auto
+    WITH p_bukrs = gs_req-bukrs WITH p_lifnr = gs_req-lifnr WITH s_belnr IN lt_rng
+    WITH p_gjahr = lv_gjahr WITH p_bldat = sy-datum WITH p_budat = sy-datum
+    WITH p_zfbdt = gs_req-zfbdt WITH p_xblnr = gs_req-xblnr WITH p_bktxt = lv_bktxt
+    WITH p_zuonr = gs_req-zuonr WITH p_test = space WITH p_mode = 'N'
+    EXPORTING LIST TO MEMORY
+    AND RETURN.
+
+  CALL FUNCTION 'LIST_FROM_MEMORY'
+    TABLES
+      listobject = lt_log
+    EXCEPTIONS
+      OTHERS     = 1.
+  CALL FUNCTION 'LIST_FREE_MEMORY'.
+
+  CLEAR lv_dn_doc.
+  IMPORT boe_doc = lv_dn_doc FROM MEMORY ID 'ZLC_BOE_DOC'.
+  FREE MEMORY ID 'ZLC_BOE_DOC'.
+
+  IF lv_dn_doc IS INITIAL.
+    MESSAGE 'Debit Note posting failed. Nothing was posted - the posting log is shown next.' TYPE 'I'.
+    IF lt_log IS NOT INITIAL.
+      CALL FUNCTION 'DISPLAY_LIST'
+        TABLES
+          listobject = lt_log
+        EXCEPTIONS
+          OTHERS     = 1.
+    ENDIF.
+    RETURN.
+  ENDIF.
+
+* --- LC assignment (same as DO_BOE_POSTING) -------------------------------
+  SELECT SINGLE * FROM bsik INTO ls_bsik_l
+    WHERE bukrs = gs_req-bukrs AND lifnr = gs_req-lifnr AND belnr = lv_dn_doc AND umskz = 'L'.
+  IF sy-subrc = 0.
+    CLEAR ls_mmlcboe.
+    ls_mmlcboe-bukrs = gs_req-bukrs. ls_mmlcboe-lcintnum = gs_req-lcintnum. ls_mmlcboe-lifnr = gs_req-lifnr.
+    ls_mmlcboe-belnr = ls_bsik_l-belnr. ls_mmlcboe-buzei = ls_bsik_l-buzei. ls_mmlcboe-gjahr = ls_bsik_l-gjahr.
+    ls_mmlcboe-blart = ls_bsik_l-blart. ls_mmlcboe-dmbtr = ls_bsik_l-dmbtr. ls_mmlcboe-wrbtr = ls_bsik_l-wrbtr.
+    ls_mmlcboe-shkzg = ls_bsik_l-shkzg. ls_mmlcboe-boedoc = ls_bsik_l-belnr.
+    INSERT zicg_ta_mmlcboe FROM ls_mmlcboe.
+  ENDIF.
+
+* --- DN ko BoE ka item bana do --------------------------------------------
+  SELECT MAX( zeile ) FROM zlc_boe_req_itm INTO lv_zeile
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+  CLEAR ls_itm_n.
+  ls_itm_n-bukrs    = gs_req-bukrs.
+  ls_itm_n-lcintnum = gs_req-lcintnum.
+  ls_itm_n-reqno    = gs_req-reqno.
+  ls_itm_n-zeile    = lv_zeile + 1.
+  ls_itm_n-ebeln    = ls_bsik-ebeln.
+  ls_itm_n-belnr    = lv_belnr.
+  ls_itm_n-gjahr    = lv_gjahr.
+  ls_itm_n-buzei    = ls_bsik-buzei.
+  ls_itm_n-wrbtr    = ls_bsik-wrbtr.
+  ls_itm_n-boe_amt  = ls_bsik-wrbtr.
+  ls_itm_n-waers    = ls_bsik-waers.
+  INSERT zlc_boe_req_itm FROM ls_itm_n.
+
+  UPDATE zlc_boe_req
+     SET dn_stat  = 'L'
+         dn_belnr = lv_belnr
+         dn_gjahr = lv_gjahr
+         dn_doc   = lv_dn_doc
+         totamt   = totamt + ls_bsik-wrbtr
+   WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+
+  lv_rm = |Debit Note { lv_belnr } linked after posting|.
+  PERFORM write_boe_hist USING gs_req-lcintnum gs_req-reqno 'DN' lv_rm lv_dn_doc.
+
+  COMMIT WORK.
+
+  MESSAGE |Debit Note { lv_belnr } linked. Document { lv_dn_doc }| TYPE 'S'.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_LC_USED                               "this FORM is new added - 28.11.2026
+*& LC par Already Used = har non-rejected BoE (draft bhi) ka accepted
+*& amount BOE_ACC (excess ke baad); purani BoE (BOE_ACC khaali) = TOTAMT
+*&---------------------------------------------------------------------*
+FORM zbr_lc_used USING    p_bukrs    TYPE zlc_boe_req-bukrs
+                          p_lcintnum TYPE zlc_boe_req-lcintnum
+                 CHANGING p_used     TYPE zlc_boe_req-totamt.
+  DATA: lt_u TYPE TABLE OF zlc_boe_req,
+        ls_u TYPE zlc_boe_req.
+  CLEAR p_used.
+  SELECT * FROM zlc_boe_req INTO TABLE lt_u
+    WHERE bukrs    = p_bukrs
+      AND lcintnum = p_lcintnum
+      AND status  <> '04'.
+  LOOP AT lt_u INTO ls_u.
+    IF ls_u-boe_acc IS NOT INITIAL.
+      p_used = p_used + ls_u-boe_acc.
+    ELSE.
+      p_used = p_used + ls_u-totamt.
+    ENDIF.
+  ENDLOOP.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form DELETE_DRAFT                              "this FORM is new added - 28.11.2026
+*& Maker: Draft (00) BoE poori hata do - header, items, history;
+*& attachments DEL = 'X'. Invoices aur LC balance free ho jaate hain.
+*&---------------------------------------------------------------------*
+FORM delete_draft.
+  DATA: lv_status TYPE zlc_boe_req-status,
+        lv_ans    TYPE c,
+        lv_q      TYPE string.
+
+  IF gv_level <> c_maker_lvl.
+    RETURN.
+  ENDIF.
+  SELECT SINGLE status FROM zlc_boe_req INTO lv_status
+    WHERE bukrs    = gs_req-bukrs
+      AND lcintnum = gs_req-lcintnum
+      AND reqno    = gs_req-reqno.
+  IF sy-subrc <> 0 OR lv_status <> '00'.
+    MESSAGE 'Only a Draft BoE can be deleted.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  lv_q = |Delete Draft BoE Request { condense( |{ gs_req-reqno ALPHA = OUT }| ) } - { gs_req-name1 }? This cannot be undone.|.
+  CALL FUNCTION 'POPUP_TO_CONFIRM'
+    EXPORTING
+      titlebar              = 'Delete Draft BoE'
+      text_question         = lv_q
+      text_button_1         = 'Delete'
+      text_button_2         = 'No'
+      default_button        = '2'
+      display_cancel_button = space
+    IMPORTING
+      answer                = lv_ans.
+  IF lv_ans <> '1'.
+    RETURN.
+  ENDIF.
+
+  DELETE FROM zlc_boe_req
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum
+      AND reqno = gs_req-reqno AND status = '00'.
+  IF sy-subrc <> 0.
+    ROLLBACK WORK.
+    MESSAGE 'Draft could not be deleted. Please refresh the list.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+  DELETE FROM zlc_boe_req_itm
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+  DELETE FROM zlc_boe_rel_hist
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+  UPDATE zlc_boe_attach SET del = 'X'
+    WHERE bukrs = gs_req-bukrs AND lcintnum = gs_req-lcintnum AND reqno = gs_req-reqno.
+  COMMIT WORK.
+  MESSAGE |Draft BoE Request { condense( |{ gs_req-reqno ALPHA = OUT }| ) } deleted.| TYPE 'S'.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form RUN_BOE_FORM                             "this FORM is new added
+*& Create / Edit: program ZICG_PRG_APLC_005 ka T-code ZICG_APLC_T06
+*& seedha chalao (ZBOE_CR wrapper ki zaroorat nahi) aur wapas list par
+*& aao. Edit mein request key ABAP memory se. SUBMIT nahi - 005 module
+*& pool (type M) hai, SUBMIT_WRONG_TYPE dump.
+*&---------------------------------------------------------------------*
+FORM run_boe_form USING p_edit TYPE c.
+  DATA: ls_key TYPE zlc_boe_req.
+
+  FREE MEMORY ID 'ZBOE_EDIT'.
+  IF p_edit = 'X'.
+    ls_key-bukrs    = gs_req-bukrs.
+    ls_key-lcintnum = gs_req-lcintnum.
+    ls_key-reqno    = gs_req-reqno.
+    EXPORT boe_edit = ls_key TO MEMORY ID 'ZBOE_EDIT'.
+  ENDIF.
+
+* Maker ko sirf ZBOE_AP ka access chahiye; Create / Edit button sirf
+* Maker (01) ko dikhta hai, isliye ZBOE_CR ka alag auth check nahi
+  CALL TRANSACTION 'ZICG_APLC_T06' WITHOUT AUTHORITY-CHECK.   "this line is changed - pehle ZBOE_CR (wrapper)
+
+  FREE MEMORY ID 'ZBOE_EDIT'.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_BOE_MAIL                     "this FORM is changed - CR-4
+*& Subject yahan; body common include ZLC_BOE_MAIL_INC (ZBM_BUILD_BODY)
+*& banata hai - DB se details, invoices, calculation, words, approval
+*& trail. Reject reason / posted doc bhi wahi DB se dikhata hai, isliye
+*& P_REASON / P_BOEDOC ab use nahi hote (signature same rakha).
+*& Purana body aur BOE_MAIL_ROW / BOE_AMOUNT_WORDS / BOE_WORDS_999
+*& hata diye (git history mein).
+*&---------------------------------------------------------------------*
+FORM build_boe_mail USING p_tail   TYPE clike
+                          p_intro  TYPE string
+                          p_reason TYPE clike
+                          p_boedoc TYPE clike.
+
+  gv_mail_sub = |BoE Req { condense( |{ gs_req-reqno ALPHA = OUT }| ) } \| LC { gs_req-lcintnum } \| { p_tail }|.
+
+  PERFORM zbm_build_body USING gs_req-bukrs gs_req-lcintnum gs_req-reqno p_intro
+                         CHANGING it_body.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_USER_FULLNAME                   "this FORM is new added
+*& SAP user ka poora naam (SU01), na mile to user ID
+*&---------------------------------------------------------------------*
+FORM get_user_fullname USING    p_uname TYPE sy-uname
+                       CHANGING p_name  TYPE string.
+  DATA: lv_text TYPE adrp-name_text.
+  CLEAR lv_text.
+  SELECT SINGLE p~name_text FROM adrp AS p
+    INNER JOIN usr21 AS u ON u~persnumber = p~persnumber
+    INTO lv_text
+    WHERE u~bname = p_uname.
+  IF lv_text IS INITIAL.
+    p_name = p_uname.
+  ELSE.
+    p_name = lv_text.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& CR-4: BOE_AMOUNT_WORDS / BOE_WORDS_999 ab ZLC_BOE_MAIL_INC mein
+*& (ZBM_AMOUNT_WORDS / ZBM_WORDS_999).
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& BoE list filter screen (LC ZLCT01 jaisa)        "this block is new added
+*&---------------------------------------------------------------------*
+CLASS lcl_evt IMPLEMENTATION.
+  METHOD on_dbl.
+    PERFORM open_grid_row USING e_row-index.
+  ENDMETHOD.
+  METHOD on_hot.
+    PERFORM open_grid_row USING e_row_id-index.
+  ENDMETHOD.
+  METHOD on_tb.                            "this method is new added - ALV toolbar par Office Note
+    DATA ls_btn TYPE stb_button.
+    CLEAR ls_btn.
+    ls_btn-butn_type = 3.                  "separator
+    APPEND ls_btn TO e_object->mt_toolbar.
+    CLEAR ls_btn.
+    ls_btn-function  = 'ZONOTE'.
+    ls_btn-icon      = icon_print.
+    ls_btn-text      = 'Office Note'.
+    ls_btn-quickinfo = 'Office Note (PDF) of the selected BoE'.
+    APPEND ls_btn TO e_object->mt_toolbar.
+  ENDMETHOD.
+  METHOD on_uc.                            "this method is new added
+    DATA lv_ok TYPE c.
+    CHECK e_ucomm = 'ZONOTE'.
+    PERFORM get_grid_row CHANGING lv_ok.
+    IF lv_ok = 'X'.
+      PERFORM zbn_show_office_note USING gs_req-bukrs gs_req-lcintnum gs_req-reqno.
+    ENDIF.
+  ENDMETHOD.
+ENDCLASS.
+
+*&---------------------------------------------------------------------*
+*& Form RELOAD_LIST - DB se fresh list (role scope), phir filter, phir ALV
+*&---------------------------------------------------------------------*
+FORM reload_list.
+  PERFORM fetch_list.
+  gt_all = gt_req.
+  PERFORM apply_filters.
+  IF go_grid IS BOUND.
+    DATA: ls_stbl TYPE lvc_s_stbl.
+    ls_stbl-row = 'X'.
+    ls_stbl-col = 'X'.
+    go_grid->refresh_table_display( is_stable = ls_stbl ).
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form APPLY_FILTERS - screen 1100 ke filter GT_ALL par -> GT_REQ
+*&---------------------------------------------------------------------*
+FORM apply_filters.
+  DATA: lv_cnt TYPE i.
+
+  DATA: lr_req  TYPE RANGE OF zlc_boe_req-reqno,
+        ls_req  LIKE LINE OF lr_req,
+        lr_boe  TYPE RANGE OF zlc_boe_req-boedt,
+        ls_boe  LIKE LINE OF lr_boe,
+        lr_cr   TYPE RANGE OF zlc_boe_req-erdat,
+        ls_cr   LIKE LINE OF lr_cr,
+        lr_doc  TYPE RANGE OF zicg_ta_mmlcappl-lcdocno,
+        ls_doc  LIKE LINE OF lr_doc.
+
+  gt_req = gt_all.
+
+* this block is changed - From / To fields se range (LC screen jaisa):
+* dono = beech ka, sirf From = Req No barabar / date us din se, sirf To = tak
+  IF p_reqf IS NOT INITIAL OR p_reqt IS NOT INITIAL.
+    ls_req-sign = 'I'.
+    IF p_reqf IS NOT INITIAL AND p_reqt IS NOT INITIAL.
+      ls_req-option = 'BT'. ls_req-low = p_reqf. ls_req-high = p_reqt.
+    ELSEIF p_reqf IS NOT INITIAL.
+      ls_req-option = 'EQ'. ls_req-low = p_reqf.
+    ELSE.
+      ls_req-option = 'LE'. ls_req-low = p_reqt.
+    ENDIF.
+    APPEND ls_req TO lr_req.
+  ENDIF.
+
+  IF p_boef IS NOT INITIAL OR p_boet IS NOT INITIAL.
+    ls_boe-sign = 'I'.
+    IF p_boef IS NOT INITIAL AND p_boet IS NOT INITIAL.
+      ls_boe-option = 'BT'. ls_boe-low = p_boef. ls_boe-high = p_boet.
+    ELSEIF p_boef IS NOT INITIAL.
+      ls_boe-option = 'GE'. ls_boe-low = p_boef.
+    ELSE.
+      ls_boe-option = 'LE'. ls_boe-low = p_boet.
+    ENDIF.
+    APPEND ls_boe TO lr_boe.
+  ENDIF.
+
+  IF p_crf IS NOT INITIAL OR p_crt IS NOT INITIAL.
+    ls_cr-sign = 'I'.
+    IF p_crf IS NOT INITIAL AND p_crt IS NOT INITIAL.
+      ls_cr-option = 'BT'. ls_cr-low = p_crf. ls_cr-high = p_crt.
+    ELSEIF p_crf IS NOT INITIAL.
+      ls_cr-option = 'GE'. ls_cr-low = p_crf.
+    ELSE.
+      ls_cr-option = 'LE'. ls_cr-low = p_crt.
+    ENDIF.
+    APPEND ls_cr TO lr_cr.
+  ENDIF.
+
+* External LC No: * se pattern (jaise *TEST*)
+  IF p_lcdoc IS NOT INITIAL.
+    ls_doc-sign = 'I'.
+    IF p_lcdoc CA '*'.
+      ls_doc-option = 'CP'.
+    ELSE.
+      ls_doc-option = 'EQ'.
+    ENDIF.
+    ls_doc-low = p_lcdoc.
+    APPEND ls_doc TO lr_doc.
+  ENDIF.
+
+  DELETE gt_req WHERE NOT ( reqno   IN lr_req
+                        AND boedt   IN lr_boe
+                        AND erdat   IN lr_cr
+                        AND lcdocno IN lr_doc ).
+
+  IF p_ccode IS NOT INITIAL.
+    DELETE gt_req WHERE bukrs <> p_ccode.
+  ENDIF.
+  IF p_vert IS NOT INITIAL.
+    DELETE gt_req WHERE vertical <> p_vert.
+  ENDIF.
+  IF p_werks IS NOT INITIAL.
+    DELETE gt_req WHERE werks <> p_werks.
+  ENDIF.
+  IF p_gjahr IS NOT INITIAL.
+    DELETE gt_req WHERE gjahr <> p_gjahr.
+  ENDIF.
+  IF p_stat IS NOT INITIAL.
+    DELETE gt_req WHERE status <> p_stat.
+  ENDIF.
+  IF p_pend IS NOT INITIAL.
+    DELETE gt_req WHERE status <> '01' OR rel_seq <> p_pend.
+  ENDIF.
+  IF p_lcnum IS NOT INITIAL.
+    DELETE gt_req WHERE lcintnum <> p_lcnum.
+  ENDIF.
+  IF p_lifnr IS NOT INITIAL.
+    DELETE gt_req WHERE lifnr <> p_lifnr.
+  ENDIF.
+
+* PO: BoE ke kisi bhi invoice ka PO (sirf pehla PO nahi)
+  IF p_ebeln IS NOT INITIAL.
+    LOOP AT gt_req ASSIGNING FIELD-SYMBOL(<fs_po>).
+      SELECT COUNT(*) FROM zlc_boe_req_itm
+        WHERE bukrs    = <fs_po>-bukrs
+          AND lcintnum = <fs_po>-lcintnum
+          AND reqno    = <fs_po>-reqno
+          AND ebeln    = p_ebeln.
+      IF sy-dbcnt = 0.
+        <fs_po>-box = 'D'.
+      ENDIF.
+    ENDLOOP.
+    DELETE gt_req WHERE box = 'D'.
+  ENDIF.
+
+  lv_cnt = lines( gt_req ).
+* this line is changed - action (Create / Edit / Approve ...) ke baad wala
+* refresh us action ka message na chhupaye; count sirf Search / Reset par
+  IF gv_keep_msg IS INITIAL.
+    MESSAGE |{ lv_cnt } BoE request(s) found.| TYPE 'S'.
+  ENDIF.
+  CLEAR gv_keep_msg.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form SET_LIST_VALUES - Status / Pending With dropdown
+*&---------------------------------------------------------------------*
+FORM set_list_values.
+  DATA: lt_val TYPE vrm_values,
+        ls_val TYPE vrm_value,
+        ls_lvl TYPE zboe_rel_lvl,
+        ls_all TYPE ty_out,
+        lv_txt TYPE string.
+
+* this block is new added - Company / Vertical / Plant / Fiscal Year dropdown:
+* sirf wahi values jo user ki BoE list (role scope) mein hain
+  REFRESH lt_val.
+  LOOP AT gt_all INTO ls_all WHERE bukrs IS NOT INITIAL.
+    READ TABLE lt_val WITH KEY key = ls_all-bukrs TRANSPORTING NO FIELDS.
+    CHECK sy-subrc <> 0.
+    CLEAR: ls_val, lv_txt.
+    ls_val-key = ls_all-bukrs.
+    SELECT SINGLE butxt FROM t001 INTO lv_txt WHERE bukrs = ls_all-bukrs.
+    ls_val-text = |{ ls_all-bukrs } { lv_txt }|.
+    APPEND ls_val TO lt_val.
+  ENDLOOP.
+  SORT lt_val BY key.
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'P_CCODE'
+      values = lt_val
+    EXCEPTIONS
+      OTHERS = 1.
+
+  REFRESH lt_val.
+  LOOP AT gt_all INTO ls_all WHERE vertical IS NOT INITIAL.
+    READ TABLE lt_val WITH KEY key = ls_all-vertical TRANSPORTING NO FIELDS.
+    CHECK sy-subrc <> 0.
+    CLEAR ls_val.
+    ls_val-key  = ls_all-vertical.
+    ls_val-text = ls_all-vertical.
+    APPEND ls_val TO lt_val.
+  ENDLOOP.
+  SORT lt_val BY key.
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'P_VERT'
+      values = lt_val
+    EXCEPTIONS
+      OTHERS = 1.
+
+  REFRESH lt_val.
+  LOOP AT gt_all INTO ls_all WHERE werks IS NOT INITIAL.
+    READ TABLE lt_val WITH KEY key = ls_all-werks TRANSPORTING NO FIELDS.
+    CHECK sy-subrc <> 0.
+    CLEAR: ls_val, lv_txt.
+    ls_val-key = ls_all-werks.
+    SELECT SINGLE name1 FROM t001w INTO lv_txt WHERE werks = ls_all-werks.
+    ls_val-text = |{ ls_all-werks } { lv_txt }|.
+    APPEND ls_val TO lt_val.
+  ENDLOOP.
+  SORT lt_val BY key.
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'P_WERKS'
+      values = lt_val
+    EXCEPTIONS
+      OTHERS = 1.
+
+  REFRESH lt_val.
+  LOOP AT gt_all INTO ls_all WHERE gjahr IS NOT INITIAL.
+    READ TABLE lt_val WITH KEY key = ls_all-gjahr TRANSPORTING NO FIELDS.
+    CHECK sy-subrc <> 0.
+    CLEAR ls_val.
+    ls_val-key  = ls_all-gjahr.
+    ls_val-text = ls_all-gjahr.
+    APPEND ls_val TO lt_val.
+  ENDLOOP.
+  SORT lt_val BY key DESCENDING.
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'P_GJAHR'
+      values = lt_val
+    EXCEPTIONS
+      OTHERS = 1.
+
+  REFRESH lt_val.
+  ls_val-key = '00'. ls_val-text = 'Draft'.            APPEND ls_val TO lt_val.   "this line is new added - 28.11.2026
+  ls_val-key = '01'. ls_val-text = 'Pending Approval'. APPEND ls_val TO lt_val.
+  ls_val-key = '03'. ls_val-text = 'Posted'.           APPEND ls_val TO lt_val.
+  ls_val-key = '04'. ls_val-text = 'Rejected'.         APPEND ls_val TO lt_val.
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'P_STAT'
+      values = lt_val
+    EXCEPTIONS
+      OTHERS = 1.
+
+  REFRESH lt_val.
+  LOOP AT gt_lvl INTO ls_lvl WHERE rel_seq <> c_maker_lvl.
+    CLEAR ls_val.
+    ls_val-key  = ls_lvl-rel_seq.
+    ls_val-text = ls_lvl-rel_name.
+    APPEND ls_val TO lt_val.
+  ENDLOOP.
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'P_PEND'
+      values = lt_val
+    EXCEPTIONS
+      OTHERS = 1.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form SET_FUNCTIONS - toolbar buttons sirf user ke role ke
+*& Maker: Create / Edit | Approver: Approve / Reject | Site: Post / Reject
+*&---------------------------------------------------------------------*
+FORM set_functions.
+  DATA: ls_txt TYPE smp_dyntxt.
+
+  CLEAR: sscrfields-functxt_01, sscrfields-functxt_02, sscrfields-functxt_03,
+         sscrfields-functxt_04, sscrfields-functxt_05.
+
+  IF gv_level = c_maker_lvl.
+    CLEAR ls_txt.
+    ls_txt-icon_id   = icon_create.
+    ls_txt-icon_text = 'Create BoE'.
+    ls_txt-text      = 'Create BoE'.
+    sscrfields-functxt_01 = ls_txt.
+    CLEAR ls_txt.
+    ls_txt-icon_id   = icon_change.
+    ls_txt-icon_text = 'Edit'.
+*    ls_txt-text      = 'Edit rejected BoE'.     "this line is changed - 28.11.2026
+    ls_txt-text      = 'Edit draft / rejected BoE'.
+    sscrfields-functxt_02 = ls_txt.
+    CLEAR ls_txt.                               "this block is new added - 28.11.2026 Delete Draft
+    ls_txt-icon_id   = icon_delete.
+    ls_txt-icon_text = 'Delete Draft'.
+    ls_txt-text      = 'Delete draft BoE'.
+    sscrfields-functxt_03 = ls_txt.
+  ELSE.
+    IF gv_is_final = 'X'.
+      CLEAR ls_txt.
+      ls_txt-icon_id   = icon_release.
+      ls_txt-icon_text = 'Post'.
+      ls_txt-text      = 'Post BoE'.
+      sscrfields-functxt_05 = ls_txt.
+    ELSE.
+      CLEAR ls_txt.
+      ls_txt-icon_id   = icon_okay.
+      ls_txt-icon_text = 'Approve'.
+      ls_txt-text      = 'Approve BoE'.
+      sscrfields-functxt_03 = ls_txt.
+    ENDIF.
+    CLEAR ls_txt.
+    ls_txt-icon_id   = icon_reject.
+    ls_txt-icon_text = 'Reject'.
+    ls_txt-text      = 'Reject BoE'.
+    sscrfields-functxt_04 = ls_txt.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form SEL_USER_COMMAND - screen 1100 ke buttons
+*&---------------------------------------------------------------------*
+FORM sel_user_command USING p_ucomm TYPE sy-ucomm.
+  DATA: lv_ok  TYPE c,
+        lv_act TYPE sy-ucomm.
+
+  CASE p_ucomm.
+    WHEN 'ZSRC' OR 'ONLI' OR space.          "Search / F8 / Enter: DB se fresh + filter
+      PERFORM reload_list.
+
+    WHEN 'ZRST'.                             "Reset: saare filter khaali
+      CLEAR: p_reqf, p_reqt, p_boef, p_boet, p_crf, p_crt, p_ccode, p_vert,
+             p_werks, p_gjahr, p_stat, p_pend, p_lcnum, p_lcdoc, p_lifnr, p_ebeln.
+      PERFORM reload_list.
+
+    WHEN 'FC01'.                             "Create BoE (Maker)
+      IF gv_level <> c_maker_lvl.
+        RETURN.
+      ENDIF.
+      PERFORM run_boe_form USING space.
+      gv_keep_msg = 'X'.
+      PERFORM reload_list.
+
+    WHEN 'FC02' OR 'FC03' OR 'FC04' OR 'FC05'.
+      CASE p_ucomm.
+        WHEN 'FC02'. lv_act = 'ZEDT'.
+        WHEN 'FC03'.
+          IF gv_level = c_maker_lvl.             "this block is new added - 28.11.2026: Maker ka FC03 = Delete Draft
+            lv_act = 'ZDDL'.
+          ELSE.
+            lv_act = 'ZAPR'.
+          ENDIF.
+        WHEN 'FC04'. lv_act = 'ZREJ'.
+        WHEN 'FC05'. lv_act = 'ZPST'.
+      ENDCASE.
+      PERFORM get_grid_row CHANGING lv_ok.
+      IF lv_ok IS INITIAL.
+        RETURN.
+      ENDIF.
+      PERFORM do_req_action USING lv_act.
+      gv_keep_msg = 'X'.
+      PERFORM reload_list.
+
+    WHEN 'ZLDN'.                             "this block is new added - 07.12.2026 D18 Link DN (Site)
+      PERFORM get_grid_row CHANGING lv_ok.
+      IF lv_ok IS INITIAL.
+        RETURN.
+      ENDIF.
+      PERFORM link_late_dn.
+      gv_keep_msg = 'X'.
+      PERFORM reload_list.
+  ENDCASE.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_GRID_ROW - button ke liye ek row: selected row, warna cursor
+*&---------------------------------------------------------------------*
+FORM get_grid_row CHANGING p_ok TYPE c.
+  DATA: lt_rows TYPE lvc_t_row,
+        ls_row  TYPE lvc_s_row,
+        ls_cur  TYPE lvc_s_row.
+
+  CLEAR: p_ok, gs_req.
+  IF go_grid IS NOT BOUND.
+    RETURN.
+  ENDIF.
+
+  go_grid->get_selected_rows( IMPORTING et_index_rows = lt_rows ).
+  DELETE lt_rows WHERE rowtype IS NOT INITIAL.
+
+  IF lines( lt_rows ) > 1.
+    MESSAGE 'Please select only one request.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ELSEIF lines( lt_rows ) = 1.
+    READ TABLE lt_rows INTO ls_row INDEX 1.
+  ELSE.
+    go_grid->get_current_cell( IMPORTING es_row_id = ls_cur ).
+    ls_row = ls_cur.
+  ENDIF.
+
+  IF ls_row-index > 0.
+    READ TABLE gt_req INTO gs_req INDEX ls_row-index.
+    IF sy-subrc = 0.
+      p_ok = 'X'.
+    ENDIF.
+  ENDIF.
+
+  IF p_ok IS INITIAL.
+    MESSAGE 'Please select a request first.' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form OPEN_GRID_ROW - double click / Req No tap: screen 300 (details),
+*& wahan ke button (Approve / Reject / Post / Edit) DO_REQ_ACTION se
+*&---------------------------------------------------------------------*
+FORM open_grid_row USING p_index TYPE any.
+  DATA: lv_idx TYPE i.
+  lv_idx = p_index.
+  CHECK lv_idx > 0.
+  CLEAR gs_req.
+  READ TABLE gt_req INTO gs_req INDEX lv_idx.
+  CHECK sy-subrc = 0.
+
+* this block is new added - 06.12.2026 (LC jaisa): Maker ka Draft / Rejected
+* request seedha edit mode (screen 200) mein, Edit button ki zaroorat nahi.
+* (Reject reason LC program khud edit screen par dikhata hai.)
+  IF gv_level = c_maker_lvl AND ( gs_req-status = '00' OR gs_req-status = '04' ).
+    PERFORM do_req_action USING 'ZEDT'.
+    gv_keep_msg = 'X'.
+    PERFORM reload_list.
+    RETURN.
+  ENDIF.
+
+  PERFORM open_request_view.
+  IF gv_300_act IS INITIAL.
+    RETURN.                                 "sirf dekha, kuch kiya nahi
+  ENDIF.
+  PERFORM do_req_action USING gv_300_act.
+  gv_keep_msg = 'X'.
+  PERFORM reload_list.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_GRID - docking container (filter block ke neeche) + OO ALV
+*& Columns / order / colour wahi jo pehle SHOW_ALV mein the
+*&---------------------------------------------------------------------*
+FORM build_grid.
+  DATA: lt_fcat TYPE lvc_t_fcat,
+        ls_fcat TYPE lvc_s_fcat,
+        ls_lay  TYPE lvc_s_layo,
+        ls_var  TYPE disvariant.
+
+  IF go_dock IS BOUND.
+    RETURN.                                 "ek hi baar banta hai
+  ENDIF.
+
+  CREATE OBJECT go_dock
+    EXPORTING
+      repid     = sy-repid
+*      dynnr     = '1100'
+      dynnr     = '0500'                    "this line is changed - 06.12.2026 filter ab screen 500
+      side      = cl_gui_docking_container=>dock_at_bottom
+*      ratio     = 56                     "filter block + Search / Reset bina scroll dikhe   "this line is changed - 06.12.2026 filter chhota, list badi
+*      ratio     = 66
+      ratio     = 71                     "this line is changed - 06.12.2026 screen 500: filter aur list ke beech gap kam
+    EXCEPTIONS
+      OTHERS    = 1.
+  IF sy-subrc <> 0.
+    MESSAGE 'List container could not be created.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  CREATE OBJECT go_grid
+    EXPORTING
+      i_parent = go_dock.
+
+  CALL FUNCTION 'LVC_FIELDCATALOG_MERGE'
+    EXPORTING
+      i_structure_name = 'ZLC_BOE_REQ'
+    CHANGING
+      ct_fieldcat      = lt_fcat
+    EXCEPTIONS
+      OTHERS           = 1.
+
+* DDIC mein text nahi / galat text wale fields
+  LOOP AT lt_fcat ASSIGNING FIELD-SYMBOL(<fc>).
+    CASE <fc>-fieldname.
+      WHEN 'REQNO'.
+        <fc>-coltext = 'Request No.'.
+        <fc>-hotspot = 'X'.                 "WebGUI / mobile par single tap
+      WHEN 'REJ_REASON'.
+        <fc>-coltext = 'Reject Reason'.
+      WHEN 'ZFBDT'.
+        <fc>-coltext = 'Due Date'.
+    ENDCASE.
+  ENDLOOP.
+
+* TY_OUT ke extra columns (ZLC_BOE_REQ mein nahi)
+  DEFINE add_lvc.
+    CLEAR ls_fcat.
+    ls_fcat-fieldname = &1.
+    ls_fcat-coltext   = &2.
+    ls_fcat-scrtext_s = &2.
+    ls_fcat-scrtext_m = &2.
+    ls_fcat-scrtext_l = &2.
+    ls_fcat-outputlen = &3.
+    ls_fcat-ref_table = &4.
+    ls_fcat-ref_field = &5.
+    IF ls_fcat-ref_table IS INITIAL.
+      ls_fcat-inttype  = &6.
+      ls_fcat-intlen   = ls_fcat-outputlen.
+      IF ls_fcat-inttype = 'I'.
+        ls_fcat-datatype = 'INT4'.
+      ELSE.
+        ls_fcat-datatype = 'CHAR'.
+      ENDIF.
+    ENDIF.
+    APPEND ls_fcat TO lt_fcat.
+  END-OF-DEFINITION.
+
+  add_lvc: 'NAME1'       'Vendor Name'    25 'LFA1'             'NAME1'     'C',
+           'STATUS_TEXT' 'Status'         16 ''                 ''          'C',
+           'LCDOCNO'     'External LC No' 20 'ZICG_TA_MMLCAPPL' 'LCDOCNO'   'C',
+           'LCDOCDT'     'LC Start Date'  10 'ZICG_TA_MMLCAPPL' 'LCDOCDT'   'C',
+           'HBK_NAME'    'Issuing Bank'   25 'T012T'            'TEXT1'     'C',
+           'EBELN'       'PO Number'      12 'EKPO'             'EBELN'     'C',
+           'SITE_NAME'   'Site Name'      25 'T001W'            'NAME1'     'C',
+           'VERTICAL'    'Vertical'       10 'ZICG_TA_MMLCAPPL' 'VERTICAL'  'C',
+           'LCREALAMT'   'LC Value'       18 'ZICG_TA_MMLCAPPL' 'LCREALAMT' 'C',
+           'LC_BAL'      'LC Balance'     18 'ZICG_TA_MMLCAPPL' 'LCREALAMT' 'C',
+           'ACC_AMT'     'Accepted Amount' 18 'ZLC_BOE_REQ'     'TOTAMT'    'C',   "this line is new added - 07.12.2026
+           'BILL_CNT'    'Bills'           5 ''                 ''          'I',
+           'ATT_CNT'     'Attach'          5 ''                 ''          'I',
+           'PEND_WITH'   'Pending With'   20 ''                 ''          'C',
+           'LAST_ACT'    'Last Action'    15 ''                 ''          'C',
+           'LAST_BY'     'Action By'      12 'ZLC_BOE_REL_HIST' 'ACT_USER'  'C',
+           'LAST_ON'     'Action On'      10 'ZLC_BOE_REL_HIST' 'ACT_DATE'  'C',
+           'DN_TEXT'     'Debit Note'     16 ''                 ''          'C'.   "this line is new added - 06.12.2026 D18
+
+* Currency wale columns BoE currency se
+*  LOOP AT lt_fcat ASSIGNING <fc> WHERE fieldname = 'LCREALAMT' OR fieldname = 'LC_BAL'.   "this line is changed - 07.12.2026 ACC_AMT bhi
+  LOOP AT lt_fcat ASSIGNING <fc> WHERE fieldname = 'LCREALAMT' OR fieldname = 'LC_BAL' OR fieldname = 'ACC_AMT'.
+    <fc>-cfieldname = 'WAERS'.
+  ENDLOOP.
+
+* Column order (pehle jaisa) + sirf whitelist dikhe
+  LOOP AT lt_fcat ASSIGNING <fc>.
+    CASE <fc>-fieldname.
+      WHEN 'REQNO'.       <fc>-col_pos = 1.
+      WHEN 'LCINTNUM'.    <fc>-col_pos = 2.
+      WHEN 'LCDOCNO'.     <fc>-col_pos = 3.
+      WHEN 'STATUS_TEXT'. <fc>-col_pos = 4.
+      WHEN 'PEND_WITH'.   <fc>-col_pos = 5.
+      WHEN 'LIFNR'.       <fc>-col_pos = 6.
+      WHEN 'NAME1'.       <fc>-col_pos = 7.
+      WHEN 'SITE_NAME'.   <fc>-col_pos = 8.
+* this block is changed - 07.12.2026: Accepted Amount column Amount ke baad (baaki +1)
+      WHEN 'TOTAMT'.      <fc>-col_pos = 9.
+                          <fc>-coltext = 'BoE Amount'.     "this line is new added
+      WHEN 'ACC_AMT'.     <fc>-col_pos = 10.                "this line is new added
+      WHEN 'WAERS'.       <fc>-col_pos = 11.
+      WHEN 'BOENO'.       <fc>-col_pos = 12.
+      WHEN 'BOEDT'.       <fc>-col_pos = 13.
+      WHEN 'ZFBDT'.       <fc>-col_pos = 14.
+      WHEN 'BOE_DOC'.     <fc>-col_pos = 15.
+      WHEN 'DN_TEXT'.     <fc>-col_pos = 16.   "this line is new added - 06.12.2026 D18 (neeche sab +1)
+      WHEN 'REJ_REASON'.  <fc>-col_pos = 17.
+      WHEN 'LAST_ACT'.    <fc>-col_pos = 18.
+      WHEN 'LAST_BY'.     <fc>-col_pos = 19.
+      WHEN 'LAST_ON'.     <fc>-col_pos = 20.
+      WHEN 'ERNAM'.       <fc>-col_pos = 21.
+      WHEN 'ERDAT'.       <fc>-col_pos = 22.
+      WHEN 'VERTICAL'.    <fc>-col_pos = 23.
+      WHEN 'LCDOCDT'.     <fc>-col_pos = 24.
+      WHEN 'HBK_NAME'.    <fc>-col_pos = 25.
+      WHEN 'EBELN'.       <fc>-col_pos = 26.
+      WHEN 'LCREALAMT'.   <fc>-col_pos = 27.
+      WHEN 'LC_BAL'.      <fc>-col_pos = 28.
+      WHEN 'BILL_CNT'.    <fc>-col_pos = 29.
+      WHEN 'ATT_CNT'.     <fc>-col_pos = 30.
+      WHEN 'BUKRS'.       <fc>-col_pos = 31.
+      WHEN 'GJAHR'.       <fc>-col_pos = 32.
+      WHEN OTHERS.
+        <fc>-col_pos = 99.
+        <fc>-no_out  = 'X'.
+    ENDCASE.
+  ENDLOOP.
+  SORT lt_fcat BY col_pos.
+
+  ls_lay-zebra      = 'X'.
+  ls_lay-cwidth_opt = 'X'.
+  ls_lay-ctab_fname = 'CELLCOL'.            "sirf Status column rangeen
+  ls_lay-sel_mode   = 'A'.                  "row select (Edit / Approve / ... ke liye)
+  ls_var-report     = sy-repid.
+
+  SET HANDLER lcl_evt=>on_dbl lcl_evt=>on_hot FOR go_grid.
+*  SET HANDLER lcl_evt=>on_tb lcl_evt=>on_uc FOR go_grid.     "this line is changed - 06.12.2026 Office Note ab BoE ke andar (screen 300)
+
+  go_grid->set_table_for_first_display(
+    EXPORTING
+      is_layout       = ls_lay
+      is_variant      = ls_var
+      i_save          = 'A'
+    CHANGING
+      it_outtab       = gt_req
+      it_fieldcatalog = lt_fcat
+    EXCEPTIONS
+      OTHERS          = 1 ).
+  go_grid->set_toolbar_interactive( ).     "this line is new added - Office Note button dikhe
+ENDFORM.
+
+  INCLUDE zlc_boe_mail_inc.              " this line is new added - CR-4 common BoE mail body

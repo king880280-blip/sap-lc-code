@@ -1,0 +1,1463 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PBO
+*&---------------------------------------------------------------------*
+
+
+
+*&---------------------------------------------------------------------*
+*& Module STATUS_0100 OUTPUT (FIXED - PROPER BUTTON VISIBILITY)
+*&---------------------------------------------------------------------*
+MODULE status_0100 OUTPUT.
+  CLEAR ok_code.        "this line is new added - guarantees OK_CODE is blank whenever the screen displays, whether PAI finished normally or was cut short by a MESSAGE E (which skips any CLEAR written after it in the PAI code)
+  FREE: fcode.
+
+  "Set process name based on allocation type FIRST
+  CASE gv_lc_alloc_type.
+    WHEN c_amend.
+      gv_process = 'LC Amendment'.
+    WHEN c_compl.
+      gv_process = 'LC Closure'.
+    WHEN OTHERS.
+      gv_process = 'LC Request'.
+
+  ENDCASE.
+
+
+
+  "Get user level
+  PERFORM get_user_release_level.
+  PERFORM fetch_min_max_rel_level_lc.
+  IF it_lc_rel_lvl[] IS INITIAL.            "this line is new added
+    PERFORM get_release_level_lc.           "this line is new added
+  ENDIF.                                    "this line is new added
+  CLEAR gv_nxt_lvl.                         "this line is new added
+  PERFORM other_release_level_lc. "Added
+
+  "Initialize allocation type if empty
+  IF gv_lc_alloc_type IS INITIAL.
+    gv_lc_alloc_type = c_normal.
+  ENDIF.
+
+  "=================================================================
+  " DISPLAY MODE - Hide ALL action buttons
+  "=================================================================
+  IF gv_lc_mode = c_display.
+    lv_mode = 'Display'.
+    gv_mode = c_display.
+    APPEND 'SAVE' TO fcode.
+    APPEND 'SEND' TO fcode.
+    APPEND 'APPROVAL' TO fcode.
+    APPEND 'REJECT' TO fcode.
+    APPEND 'BANK' TO fcode.
+    APPEND 'ACCEPT' TO fcode.
+    APPEND 'COMPLETE' TO fcode.
+    APPEND 'COMPARE' TO fcode.
+    IF zicg_ta_mmlcappl-lcintnum IS NOT INITIAL.
+      "Keep REL_HIST visible
+    ELSE.
+      APPEND 'REL_HIST' TO fcode.
+    ENDIF.
+
+    "=================================================================
+    " EDIT/CHANGE MODE - Show buttons based on role & type
+    "=================================================================
+  ELSE.
+
+    "===== NORMAL LC (ZLCT01) =====
+    IF gv_lc_alloc_type = c_normal.
+          IF zicg_ta_mmlcappl-lcintnum IS INITIAL.
+        lv_mode = 'Create'.
+        gv_mode = c_new.
+        APPEND 'SEND' TO fcode.            "this line is new added - naye LC par sirf draft SAVE, SEND LC number banne ke baad
+        APPEND 'APPROVAL' TO fcode.
+        APPEND 'REJECT' TO fcode.
+        APPEND 'BANK' TO fcode.
+        APPEND 'ACCEPT' TO fcode.
+        APPEND 'COMPLETE' TO fcode.
+        APPEND 'COMPARE' TO fcode.
+        APPEND 'REL_HIST' TO fcode.
+      ELSE.
+        gv_mode = c_change.
+        IF gv_cur_lvl = c_ops_lvl.
+            IF zicg_ta_mmlcappl-lc_status = c_reject
+          OR zicg_ta_mmlcappl-lc_zzverty = 'R'.              "this line is changed - reject par nayi version 00 + 'R' banti hai
+            lv_mode = 'Edit Rejected LC - OPS'.
+          ELSE.                                                "this line is new added
+            lv_mode = 'Edit Draft LC - OPS'.                   "this line is new added
+          ENDIF.                                                "this line is new added
+          APPEND 'APPROVAL' TO fcode.
+          APPEND 'REJECT' TO fcode.
+          APPEND 'BANK' TO fcode.
+          APPEND 'ACCEPT' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+          IF zicg_ta_mmlcappl-lc_zzverty NE 'R' AND zicg_ta_mmlcappl-lc_zzverty NE 'A'.
+            APPEND 'COMPARE' TO fcode.
+          ENDIF.
+
+        ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+          lv_mode = 'Approval - CHECKER'.
+          APPEND 'SAVE' TO fcode.
+          APPEND 'SEND' TO fcode.
+          APPEND 'BANK' TO fcode.
+          APPEND 'ACCEPT' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+          IF zicg_ta_mmlcappl-lc_zzverty NE 'R' AND zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+            APPEND 'COMPARE' TO fcode.
+          ENDIF.
+
+        ELSEIF gv_cur_lvl = '95'.                              "this block is new added
+          lv_mode = 'Approval - Finance Checker'.
+          APPEND 'SAVE' TO fcode.
+          APPEND 'SEND' TO fcode.
+          APPEND 'BANK' TO fcode.
+          APPEND 'ACCEPT' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+          IF zicg_ta_mmlcappl-lc_zzverty NE 'R' AND zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+            APPEND 'COMPARE' TO fcode.
+          ENDIF.
+
+
+        ELSEIF gv_cur_lvl = c_aud_lvl.                         "this block is new added - Auditor (97), BG jaisa
+          lv_mode = 'Approval - Auditor'.
+          APPEND 'SAVE' TO fcode.
+          APPEND 'SEND' TO fcode.
+          APPEND 'BANK' TO fcode.
+          APPEND 'ACCEPT' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+          IF zicg_ta_mmlcappl-lc_zzverty NE 'R' AND zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+            APPEND 'COMPARE' TO fcode.
+          ENDIF.                                                "end of new block
+
+        ELSEIF gv_cur_lvl = c_fin_lvl.
+          IF zicg_ta_mmlcappl-lc_status = c_pend_apli.
+
+            APPEND 'ACCEPT' TO fcode.
+            APPEND 'COMPLETE' TO fcode.
+            APPEND 'APPROVAL' TO fcode.        "this line is new added - 99 par APPROVAL kabhi nahi, wo 95 ka button hai
+
+            IF zicg_ta_mmlcappl-zzpostfin_clr NE 'X'.       "this block is changed
+              lv_mode = 'Save & Send to Finance Checker'.    "this line is changed
+*             SAVE aur SEND dono visible - 95 ko bhejne ke liye
+              APPEND 'BANK' TO fcode.                        "BANK hide - abhi 95 ne clear nahi kiya
+            ELSE.
+              lv_mode = 'Send to Bank'.
+              APPEND 'SAVE' TO fcode.                        "this line is new added - clear ho gaya, ab sirf BANK
+              APPEND 'SEND' TO fcode.                        "this line is new added
+            ENDIF.
+
+            IF zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+              APPEND 'COMPARE' TO fcode.
+            ENDIF.
+
+
+*        ELSEIF gv_cur_lvl = c_fin_lvl.
+*          IF zicg_ta_mmlcappl-lc_status = c_pend_apli.
+*
+*            IF zicg_ta_mmlcappl-zzpostfin_clr NE 'X'.        "this block is new added
+*              lv_mode = 'Pending Checker Clearance'.
+*              APPEND 'BANK' TO fcode.                          "this line is new added - BANK hide jab tak clear na ho
+*            ELSE.
+*              lv_mode = 'Send to Bank'.
+*            ENDIF.
+*
+*            APPEND 'SAVE' TO fcode.
+*            APPEND 'SEND' TO fcode.
+*            APPEND 'APPROVAL' TO fcode.
+*            APPEND 'ACCEPT' TO fcode.
+*            APPEND 'COMPLETE' TO fcode.
+*            IF zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+*              APPEND 'COMPARE' TO fcode.
+*            ENDIF.
+
+
+
+
+*         ELSEIF gv_cur_lvl = c_fin_lvl.
+*          IF zicg_ta_mmlcappl-lc_status = c_pend_apli.
+*            lv_mode = 'Send to Bank'.
+*            APPEND 'SAVE' TO fcode.
+*            APPEND 'SEND' TO fcode.
+*            APPEND 'APPROVAL' TO fcode.
+**           APPEND 'REJECT' TO fcode.   "this line is removed - Finance must be able to reject before sending to bank
+*            APPEND 'ACCEPT' TO fcode.
+*            APPEND 'COMPLETE' TO fcode.
+*            IF zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+*              APPEND 'COMPARE' TO fcode.
+*            ENDIF.
+
+          ELSEIF zicg_ta_mmlcappl-lc_status = c_applied.
+            lv_mode = 'Accept by Bank'.
+            APPEND 'SAVE' TO fcode.
+            APPEND 'SEND' TO fcode.
+            APPEND 'APPROVAL' TO fcode.
+            APPEND 'REJECT' TO fcode.   "this line is removed -
+            APPEND 'BANK' TO fcode.
+            APPEND 'COMPLETE' TO fcode.
+            IF zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+              APPEND 'COMPARE' TO fcode.
+            ENDIF.
+            "NEW:
+          ELSEIF zicg_ta_mmlcappl-lc_status = c_live.
+            lv_mode = 'Finance - Live'.
+            APPEND 'SAVE' TO fcode.
+            APPEND 'SEND' TO fcode.
+            APPEND 'APPROVAL' TO fcode.
+            APPEND 'REJECT' TO fcode.
+            APPEND 'BANK' TO fcode.
+            APPEND 'ACCEPT' TO fcode.
+            APPEND 'COMPLETE' TO fcode.   "this line is new added - Close/Complete sirf ZLCT03 workflow se, NORMAL (ZLCT01) mein hide
+            IF zicg_ta_mmlcappl-lc_zzverty NE 'A' AND zicg_ta_mmlcappl-lc_zzverty NE 'C'.
+              APPEND 'COMPARE' TO fcode.
+            ENDIF.
+          ELSE.
+            lv_mode = 'Finance - Other'.
+            APPEND 'APPROVAL' TO fcode.
+            APPEND 'REJECT' TO fcode.
+            APPEND 'BANK' TO fcode.
+            APPEND 'ACCEPT' TO fcode.
+            APPEND 'COMPLETE' TO fcode.
+            APPEND 'COMPARE' TO fcode.
+          ENDIF.
+        ELSE.
+          lv_mode = 'Display'.
+          gv_lc_mode = c_display.
+          APPEND 'SAVE' TO fcode.
+          APPEND 'SEND' TO fcode.
+          APPEND 'APPROVAL' TO fcode.
+          APPEND 'REJECT' TO fcode.
+          APPEND 'BANK' TO fcode.
+          APPEND 'ACCEPT' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+          APPEND 'COMPARE' TO fcode.
+        ENDIF.
+      ENDIF.
+
+      "===== AMENDMENT (ZLCT02) =====
+    ELSEIF gv_lc_alloc_type = c_amend.
+*      lv_mode = 'Amendment'.
+      lv_mode = 'Edit'.
+      gv_mode = c_change.
+      IF gv_cur_lvl = c_ops_lvl.
+*        lv_mode = 'Amendment - OPS'.
+        lv_mode = 'OPS'.
+        APPEND 'APPROVAL' TO fcode.
+        APPEND 'REJECT' TO fcode.
+        APPEND 'BANK' TO fcode.
+        APPEND 'ACCEPT' TO fcode.
+        APPEND 'COMPLETE' TO fcode.
+        DELETE fcode WHERE table_line = 'COMPARE'.
+      ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+*        lv_mode = 'Amendment - Approval'.
+        lv_mode = 'Approval - CHECKER'.
+        APPEND 'SAVE' TO fcode.
+        APPEND 'SEND' TO fcode.
+        APPEND 'BANK' TO fcode.
+        APPEND 'ACCEPT' TO fcode.
+        APPEND 'COMPLETE' TO fcode.
+        DELETE fcode WHERE table_line = 'COMPARE'.
+        "this line is new added - only APPROVAL/REJECT stay visible
+      ELSEIF gv_cur_lvl = c_fin_lvl.
+        IF zicg_ta_mmlcappl-lc_status = c_pend_apli.
+*          lv_mode = 'Amendment - Send to Bank'.     "this line is changed - no Finance Checker in amendment, BANK directly
+          lv_mode = 'Send to Bank'.     "this line is changed - title mein 'Amendment' do baar aa raha tha
+*          APPEND 'SAVE' TO fcode.                   "this line is changed
+          APPEND 'SEND' TO fcode.                   "this line is changed
+          APPEND 'APPROVAL' TO fcode.
+          APPEND 'ACCEPT' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+        ELSEIF zicg_ta_mmlcappl-lc_status = c_applied.
+*          lv_mode = 'Amendment - Accept by Bank'.
+          lv_mode = 'Accept by Bank'.
+          APPEND 'SAVE' TO fcode.
+          APPEND 'SEND' TO fcode.
+          APPEND 'APPROVAL' TO fcode.
+          APPEND 'REJECT' TO fcode.
+          APPEND 'BANK' TO fcode.
+          APPEND 'COMPLETE' TO fcode.
+        ENDIF.
+        DELETE fcode WHERE table_line = 'COMPARE'.
+      ENDIF.
+
+*    ELSEIF gv_lc_alloc_type = c_amend.
+*      lv_mode = 'Amendment'.
+*      gv_mode = c_change.
+*      IF gv_cur_lvl = c_ops_lvl.
+*        lv_mode = 'Amendment - OPS'.
+*        APPEND 'APPROVAL' TO fcode.
+*        APPEND 'REJECT' TO fcode.
+*        APPEND 'BANK' TO fcode.
+*        APPEND 'ACCEPT' TO fcode.
+*        APPEND 'COMPLETE' TO fcode.
+*        DELETE fcode WHERE table_line = 'COMPARE'.
+*      ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+*        lv_mode = 'Amendment - Approval'.
+*        APPEND 'SAVE' TO fcode.
+*        APPEND 'SEND' TO fcode.
+*        APPEND 'BANK' TO fcode.
+*        APPEND 'ACCEPT' TO fcode.
+*        APPEND 'COMPLETE' TO fcode.
+*        DELETE fcode WHERE table_line = 'COMPARE'.
+*      ELSEIF gv_cur_lvl = c_fin_lvl.
+*        IF zicg_ta_mmlcappl-lc_status = c_pend_apli.
+*          lv_mode = 'Amendment - Send to Bank'.
+*          APPEND 'SAVE' TO fcode.
+*          APPEND 'SEND' TO fcode.
+*          APPEND 'APPROVAL' TO fcode.
+*          APPEND 'REJECT' TO fcode.
+*          APPEND 'ACCEPT' TO fcode.
+*          APPEND 'COMPLETE' TO fcode.
+*        ELSEIF zicg_ta_mmlcappl-lc_status = c_applied.
+*          lv_mode = 'Amendment - Accept by Bank'.
+*          APPEND 'SAVE' TO fcode.
+*          APPEND 'SEND' TO fcode.
+*          APPEND 'APPROVAL' TO fcode.
+*          APPEND 'REJECT' TO fcode.
+*          APPEND 'BANK' TO fcode.
+*          APPEND 'COMPLETE' TO fcode.
+*        ENDIF.
+*        DELETE fcode WHERE table_line = 'COMPARE'.
+*      ENDIF.
+
+      "===== CLOSURE (ZLCT03) =====
+      "NEW - #### Finance ## ## ###, SEND/APPROVAL hide
+    ELSEIF gv_lc_alloc_type = c_compl.
+*      lv_mode = 'Closure'.
+      lv_mode = 'Edit'.
+      gv_mode = c_change.
+      IF gv_cur_lvl = c_fin_lvl.
+*        lv_mode = 'Closure - Finance Direct'.
+        lv_mode = 'Finance'.
+        APPEND 'SAVE' TO fcode.       "keep SAVE if you want draft save; remove if not needed
+        APPEND 'SEND' TO fcode.
+        APPEND 'APPROVAL' TO fcode.
+        APPEND 'REJECT' TO fcode.
+        APPEND 'BANK' TO fcode.
+        APPEND 'ACCEPT' TO fcode.
+        DELETE fcode WHERE table_line = 'COMPARE'.
+      ELSE.
+        lv_mode = 'Display'.
+        gv_lc_mode = c_display.
+        APPEND 'SAVE' TO fcode.
+        APPEND 'SEND' TO fcode.
+        APPEND 'APPROVAL' TO fcode.
+        APPEND 'REJECT' TO fcode.
+        APPEND 'BANK' TO fcode.
+        APPEND 'ACCEPT' TO fcode.
+        APPEND 'COMPLETE' TO fcode.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+
+  "=================================================================
+  " FINAL BUTTON RULES
+  "=================================================================
+  IF zicg_ta_mmlcappl-lcintnum IS INITIAL.
+    APPEND 'REL_HIST' TO fcode.
+  ENDIF.
+
+  APPEND 'TXTALL' TO fcode.                 "this line is new added - always hide, superseded by T46A/T47A buttons
+*  IF ttab[] IS INITIAL.
+*    APPEND 'TXTALL' TO fcode.
+*  ENDIF.
+
+  "=================================================================
+  " COMPARE: Always show for amended/closure versions (versb > 00)
+*  "=================================================================
+* * this block is changed - BG ke "IF zibs_bg_alloc-versb EQ 00" jaisa hi,
+** plus rejected LC ke liye exception - kyunki reject par ab nayi version
+** banti hai, purani rejected version compare karne layak hai
+  IF ( zicg_ta_mmlcappl-versb IS NOT INITIAL AND zicg_ta_mmlcappl-versb NE '00' )
+  OR ( zicg_ta_mmlcappl-lc_zzverty EQ 'R' AND zicg_ta_mmlcappl-lcintnum IS NOT INITIAL ).
+    DELETE fcode WHERE table_line = 'COMPARE'.
+  ELSE.
+    "New LC / base version - hide COMPARE
+    READ TABLE fcode WITH KEY table_line = 'COMPARE' TRANSPORTING NO FIELDS.
+    IF sy-subrc NE 0.
+      APPEND 'COMPARE' TO fcode.
+    ENDIF.
+  ENDIF.
+
+  "=================================================================
+  " AUDIT NOTE: visible for Live, Applied (Send to Bank), and Finance Accept stages  "this block is new added
+  " REQUEST SLIP: always visible (no gating), same as BG                             "this block is new added
+  "=================================================================
+  IF zicg_ta_mmlcappl-lc_status NE c_live                          "this line is new added
+    AND zicg_ta_mmlcappl-lc_status NE c_applied                    "this line is new added
+    AND zicg_ta_mmlcappl-lc_status NE c_pend_apli                  "this line is changed - '.' hataya
+    AND gv_cur_lvl NE c_fin_chk_lvl                                "this line is new added - Finance Checker ko Audit Note dikhe
+    AND gv_cur_lvl NE c_aud_lvl.                                   "this line is new added - Auditor ko Audit Note dikhe
+    APPEND 'AUDITLOG' TO fcode.                                    "this line is new added
+  ENDIF.
+
+  "this block is new added - Mail Audit Note to Auditor: only Finance,
+  " and only at the same stage where BANK/ACCEPT action is relevant
+* this block is changed - Auditor ab system mein approve karta hai (level 97),
+* manual "Mail Audit Note to Auditor" button ki zaroorat nahi
+*  IF gv_cur_lvl NE c_fin_lvl
+*    OR ( zicg_ta_mmlcappl-lc_status NE c_pend_apli
+*     AND zicg_ta_mmlcappl-lc_status NE c_applied ).
+*    APPEND 'MAILAUD' TO fcode.
+*  ENDIF.
+  APPEND 'MAILAUD' TO fcode.                                        "this line is new added - hamesha hide
+
+  "=================================================================
+  " MAIL TO VENDOR: sirf OPS ke paas, LC save ho chuki ho, aur abhi
+  " checker ko bheji na gayi ho (Under Process ya Rejected)   "this block is new added
+  "=================================================================
+  IF zicg_ta_mmlcappl-lcintnum IS INITIAL                          "this line is new added
+    OR gv_lc_mode = c_display                                      "this line is new added - display mein vendor mail nahi
+    OR gv_cur_lvl NE c_ops_lvl                                     "this line is new added
+    OR ( zicg_ta_mmlcappl-lc_status NE c_under_pro                 "this line is new added
+     AND zicg_ta_mmlcappl-lc_status NE c_reject ).                 "this line is new added
+    APPEND 'MAILVEN' TO fcode.                                     "this line is new added
+  ENDIF.                                                           "this line is new added
+  "=================================================================
+  " CANCEL DRAFT: sirf OPS, Normal LC, Under Process draft          "this block is new added
+  " Amendment/Closure draft par kabhi nahi (warna Live LC cancel ho jaati)
+  "=================================================================
+* this block is changed - Amendment (ZLCT02) ka saved draft / rejected
+* amendment bhi Maker cancel kar sake (LC wapas Live version par)
+  IF gv_cur_lvl NE c_ops_lvl                                        "this line is new added
+  OR gv_lc_mode = c_display                                         "this line is new added
+  OR zicg_ta_mmlcappl-lcintnum IS INITIAL                           "this line is new added
+  OR zicg_ta_mmlcappl-lc_status NE c_under_pro                      "this line is new added
+  OR ( gv_lc_alloc_type EQ c_normal                                 "this line is changed
+   AND ( zicg_ta_mmlcappl-lc_zzverty = 'A'                          "this line is changed
+      OR zicg_ta_mmlcappl-lc_zzverty = 'C'                          "this line is changed
+      OR zicg_ta_mmlcappl-lcdocno IS NOT INITIAL ) )                "this line is changed
+  OR ( gv_lc_alloc_type EQ c_amend                                  "this line is new added
+   AND zicg_ta_mmlcappl-lc_zzverty NE 'A' )                         "this line is new added
+  OR ( gv_lc_alloc_type NE c_normal                                 "this line is new added
+   AND gv_lc_alloc_type NE c_amend ).                               "this line is new added - Closure par kabhi nahi
+    APPEND 'CANCDRFT' TO fcode.
+  ENDIF.
+
+* this block is new added - Bank Letter (PDF) sirf Finance (99), Normal
+* LC, aur Auditor ke clear karne ke baad (Pending Bank Application +
+* clear), ya bank ko jaane ke baad (Applied / Live) dobara print ke liye
+  IF NOT ( gv_cur_lvl EQ c_fin_lvl
+       AND gv_lc_alloc_type EQ c_normal
+       AND zicg_ta_mmlcappl-lcintnum IS NOT INITIAL
+       AND ( ( zicg_ta_mmlcappl-lc_status EQ c_pend_apli
+           AND zicg_ta_mmlcappl-zzpostfin_clr EQ 'X' )
+          OR zicg_ta_mmlcappl-lc_status EQ c_applied
+          OR zicg_ta_mmlcappl-lc_status EQ c_live ) ).
+    APPEND 'BANKLTR' TO fcode.                                     "this line is new added
+  ENDIF.                                                            "this line is new added
+  SET PF-STATUS 'PF0100' EXCLUDING fcode.
+
+  DATA: lv_title_text TYPE char100.
+
+  IF zicg_ta_mmlcappl-lcintnum IS INITIAL.
+    SET TITLEBAR '100_REQ' WITH gv_process.
+  ELSE.
+    CONCATENATE gv_process '-' lv_mode INTO lv_title_text SEPARATED BY space.
+    SET TITLEBAR '100_NEW' WITH lv_title_text zicg_ta_mmlcappl-lcintnum.
+  ENDIF.
+
+  "=========================================
+ENDMODULE.            " STATUS_0100  OUTPUT
+
+*&---------------------------------------------------------------------*
+*&      Module  init  OUTPUT (FIXED - GREY FIELDS IN DISPLAY MODE)
+*&---------------------------------------------------------------------*
+MODULE init OUTPUT.
+  REFRESH excl_pf.
+
+* this block is new added - 31D screen par output-only hai: 44C se hamesha
+* 44C + 21 dikhao (flow logic mein get_expiry_date na bhi ho tab bhi).
+* Display / Live LC ko nahi chhedte
+  IF zicg_ta_lcap_trn-lastship IS NOT INITIAL
+     AND mcode NE 'DISP'
+     AND NOT ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).
+    zicg_ta_mmlcappl-expdate = zicg_ta_lcap_trn-lastship + 21.
+  ENDIF.
+
+* this block is new added - Enter ke baad cursor wahin rahe, LC Category par na jaaye
+  IF gv_cursor_100 IS NOT INITIAL.
+    SET CURSOR FIELD gv_cursor_100.
+    CLEAR gv_cursor_100.
+  ENDIF.
+  IF gv_copy_ind = 'X' AND zicg_ta_mmlcappl-lcintnum IS INITIAL.   "this block is new added
+    mcode = 'CREA'.
+  ENDIF.
+  "Initialize allocation type if empty
+  IF gv_lc_alloc_type IS INITIAL.
+    gv_lc_alloc_type = c_normal.
+  ENDIF.
+
+  "NEW: Hide HKTID field always - not required
+  LOOP AT SCREEN.
+    IF screen-name = 'ZICG_TA_MMLCAPPL-HKTID'.
+      screen-input = 0.
+      screen-invisible = 1.
+      MODIFY SCREEN.
+    ENDIF.
+*    *   this block is new added - "Confirmation of LC 49" checkbox hide karo
+    IF screen-name = 'ZICG_TA_LCAP_TRN-LCCONFIRM'.
+      screen-input     = 0.
+      screen-invisible = 1.
+      MODIFY SCREEN.
+    ENDIF.
+
+    IF zicg_ta_mmlcappl-lc_category IS INITIAL.
+      zicg_ta_mmlcappl-lc_category = 'DOM'.
+    ENDIF.
+    IF zicg_ta_mmlcappl-nature_of_lc IS INITIAL.
+      zicg_ta_mmlcappl-nature_of_lc = 'IREV'.
+    ENDIF.
+
+*   this block is new added - Applicant comes from the company code
+*   and is not editable by the requester
+    IF screen-name = 'ZICG_TA_MMLCAPPL-APPLICANT'.
+      screen-input = 0.
+      MODIFY SCREEN.
+    ENDIF.
+
+*   this block is new added - Active/Inactive mirrors the internal
+*   record status (set to 'X' on creation, 'C' on cancellation). It
+*   drives every report and balance filter, so it must not be typed
+*   over by hand.
+    IF screen-name = 'ZICG_TA_MMLCAPPL-STATUS'.
+      screen-input     = 0.
+      screen-invisible = 1.        "this line is new added - checkbox hide, DB logic intact
+      MODIFY SCREEN.
+    ENDIF.
+
+*   this block is changed - External LC No. and Date sirf tab, jab LC
+*   bank ko ja chuki hai (03 Applied) aur Finance ACCEPT karega.
+*   Pehle 02 (Pending Bank Application / Send to Finance Checker) par
+*   bhi khule the - us waqt bank ne LC issue hi nahi kiya hota.
+    IF screen-name = 'ZICG_TA_MMLCAPPL-LCDOCNO'
+    OR screen-name = 'ZICG_TA_MMLCAPPL-LCDOCDT'.
+      IF gv_cur_lvl <> c_fin_lvl
+      OR zicg_ta_mmlcappl-lc_status <> c_applied.          "this line is changed - c_pend_apli hataya
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDIF.
+
+*   this block is new added - Amendment Letter sirf Amendment (ZLCT02)
+*   flow mein hi tick ho sakta hai, Normal/Closure mein grey
+    IF screen-name = 'ZICG_TA_MMLCAPPL-ZZAMENDLTR'.
+      IF gv_lc_alloc_type <> c_amend.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDIF.
+
+*   this block is new added - External LC Copy sirf Finance (99) ke
+*   paas, aur tab jab LC bank ko ja chuki hai (Applied) aur ab
+*   ACCEPT hona hai. Usse pehle bank se copy aayi hi nahi hoti.
+    IF screen-name = 'ZICG_TA_MMLCAPPL-ZZEXTLCCOPY'.
+      IF gv_cur_lvl <> c_fin_lvl
+      OR zicg_ta_mmlcappl-lc_status <> c_applied.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDIF.
+
+*   this block is new added - Bank Closure Confirmation sirf Closure
+*   (ZLCT03) flow mein, aur sirf Finance (99) ke paas
+    IF screen-name = 'ZICG_TA_MMLCAPPL-ZZBANKCLOSE'.
+      IF gv_lc_alloc_type <> c_compl
+      OR gv_cur_lvl <> c_fin_lvl.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDIF.
+
+  ENDLOOP.
+
+  IF mcode = 'CREA'.
+    "CREATE MODE - All fields enabled
+*   this line is removed - ENABLE_SAVE ran in PBO, before the user had
+*   entered anything, and its messages went into I_MESSAGE_TAB which
+*   was never displayed. Validation now runs in PAI via
+*   VALIDATE_LC_ACTION.
+
+  ELSEIF mcode = 'EDIT'.
+    "EDIT MODE - Disable key fields (C1 group)
+    IF zicg_ta_mmlcappl-lcintnum EQ space.
+      LOOP AT SCREEN.
+        IF screen-group1 = 'C1'.
+          screen-input = 1.
+          screen-invisible = 0.
+          MODIFY SCREEN.
+        ELSE.
+          screen-input = 0.
+          screen-invisible = 1.
+          MODIFY SCREEN.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+  ELSEIF mcode = 'DISP'.
+    "DISPLAY MODE - ALL FIELDS GREYED OUT (READ-ONLY)
+    LOOP AT SCREEN.
+      IF screen-group1 NE 'BUTTON'
+         AND screen-name NE 'TAB1' AND screen-name NE 'TAB2'      "this line is new added - tab titles protect nahi, Fiori error deta hai
+         AND screen-name NE 'TAB3' AND screen-name NE 'TAB4'.     "this line is new added
+        screen-input = 0.          "Disable input
+        screen-intensified = 1.    "Grey it out
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+  "this block is new added - LIVE LC (NORMAL type) Finance ke liye read-only
+  IF zicg_ta_mmlcappl-lc_status EQ c_live
+     AND gv_lc_alloc_type EQ c_normal.
+    LOOP AT SCREEN.
+      IF screen-group1 NE 'BUTTON'
+         AND screen-name NE 'TAB1' AND screen-name NE 'TAB2'      "this line is new added
+         AND screen-name NE 'TAB3' AND screen-name NE 'TAB4'.     "this line is new added
+        screen-input = 0.
+        screen-intensified = 1.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+
+  "this block is new added - Close Date / Reason: visible only for Closure (ZLCT03), OPS can edit, others see read-only
+  IF gv_lc_alloc_type EQ c_compl.
+    "this block is new added - populate Close Reason dropdown
+    DATA: lt_lcreason_vrm TYPE TABLE OF vrm_value,
+          ls_lcreason_vrm TYPE vrm_value.
+    CLEAR lt_lcreason_vrm.
+*   this block is changed - LC ke closure reasons (BG wale Tender Extended / Bid Withdrawn hataye)
+    ls_lcreason_vrm-key = 'N'. ls_lcreason_vrm-text = 'Natural Completion (Fully Utilised)'. APPEND ls_lcreason_vrm TO lt_lcreason_vrm.
+    ls_lcreason_vrm-key = 'E'. ls_lcreason_vrm-text = 'LC Expired'.                          APPEND ls_lcreason_vrm TO lt_lcreason_vrm.
+    ls_lcreason_vrm-key = 'C'. ls_lcreason_vrm-text = 'Contract Cancelled'.                  APPEND ls_lcreason_vrm TO lt_lcreason_vrm.
+    ls_lcreason_vrm-key = 'B'. ls_lcreason_vrm-text = 'Cancelled by Bank / Mutual'.          APPEND ls_lcreason_vrm TO lt_lcreason_vrm.
+    ls_lcreason_vrm-key = 'O'. ls_lcreason_vrm-text = 'Other'.                               APPEND ls_lcreason_vrm TO lt_lcreason_vrm.
+    CALL FUNCTION 'VRM_SET_VALUES'
+      EXPORTING
+        id              = 'ZICG_TA_MMLCAPPL-LCREASON'
+        values          = lt_lcreason_vrm
+      EXCEPTIONS
+        id_illegal_name = 1
+        OTHERS          = 2.
+
+    IF gv_mode EQ c_new OR gv_cur_lvl EQ c_fin_lvl.
+
+      "Finance entering/editing the closure request - editable + mandatory
+      LOOP AT SCREEN.
+        IF screen-group1 = 'CLZ'.
+          screen-invisible = 0.
+          screen-input     = 1.
+          screen-required  = 2.
+          MODIFY SCREEN.
+        ENDIF.
+      ENDLOOP.
+    ELSE.
+      "Checker/Finance reviewing - visible but read-only
+      LOOP AT SCREEN.
+        IF screen-group1 = 'CLZ'.
+          screen-invisible = 0.
+          screen-input     = 0.
+          screen-required  = 0.
+          MODIFY SCREEN.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+    "this block is new added - Other Reason field shows only when LCREASON = 'O'
+    IF zicg_ta_mmlcappl-lcreason EQ 'O'.
+      LOOP AT SCREEN.
+        IF screen-group2 = 'OTH'.
+          screen-invisible = 0.
+          IF gv_mode EQ c_new OR gv_cur_lvl EQ c_fin_lvl.   "this line is changed - Closure sirf Finance karta hai, OPS nahi
+            screen-input    = 1.
+            screen-required = 2.
+          ELSE.
+            screen-input    = 0.
+            screen-required = 0.
+          ENDIF.
+          MODIFY SCREEN.
+        ENDIF.
+      ENDLOOP.
+    ELSE.
+      LOOP AT SCREEN.
+        IF screen-group2 = 'OTH'.
+          screen-invisible = 1.
+          screen-input     = 0.
+          screen-required  = 0.
+          MODIFY SCREEN.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+  ELSE.
+    "Not a Closure LC at all - hide completely
+    LOOP AT SCREEN.
+      IF screen-group1 = 'CLZ'.
+        screen-invisible = 1.
+        screen-input     = 0.
+        screen-required  = 0.
+        MODIFY SCREEN.
+      ENDIF.
+      IF screen-group2 = 'OTH'.                 "this line is changed - was 'CLZO', field's actual group2 is 'OTH' (matches the show-logic above)
+        screen-invisible = 1.
+        screen-input     = 0.
+        screen-required  = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+  PERFORM set_listbox_no_blank.                    "this line is new added - #2 dropdown mein blank line nahi
+ENDMODULE.                " init  OUTPUT
+
+*&---------------------------------------------------------------------*
+*&      Module  set_active_tab  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE set_active_tab OUTPUT.
+  ts-activetab = pressed_tab.
+  CASE pressed_tab.
+    WHEN 'TAB1'.
+      number = '101'.
+    WHEN 'TAB2'.
+      number = '102'.
+    WHEN 'TAB3'.
+      number = '103'.
+    WHEN 'TAB4'.
+      number = '106'.
+  ENDCASE.
+ENDMODULE.                 " set_active_tab  OUTPUT
+*&---------------------------------------------------------------------*
+*& Module STATUS_0105 OUTPUT
+*&---------------------------------------------------------------------*
+*&
+*&---------------------------------------------------------------------*
+MODULE status_0105 OUTPUT.
+  SET PF-STATUS 'ZTERMS0105'.
+  SET TITLEBAR 'T105'.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module INIT_0105 OUTPUT              "this MODULE is new added
+*& DRAFTS_DRAWN (42A) aur INSTRUC_FOR_BNK (78) - sirf Finance (99)
+*& edit kar sakta hai. Maker/OPS aur Checker ke liye read-only.
+*&---------------------------------------------------------------------*
+MODULE init_0105 OUTPUT.
+  PERFORM get_user_release_level.
+* this block is new added - checker/95/display aur LIVE LC mein T&C read-only
+  IF mcode = 'DISP'
+     OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).
+    LOOP AT SCREEN.
+      IF screen-name CP 'ZICG_TA_MMLCAPPL-*' OR screen-name CP 'ZICG_TA_LCAP_TRN-*'.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+* this block is new added - 46A / 47A preview fields hamesha read-only,
+* inka text sirf Edit 46A / Edit 47A button (long text) se maintain hoga
+  LOOP AT SCREEN.                                                   "this line is new added
+    IF screen-name = 'ZICG_TA_MMLCAPPL-ADDI_COND1'                  "this line is new added
+    OR screen-name = 'ZICG_TA_MMLCAPPL-ADDI_COND2'.                 "this line is new added
+      screen-input       = 0.                                       "this line is new added
+      screen-intensified = 1.                                       "this line is new added
+      MODIFY SCREEN.                                                "this line is new added
+    ENDIF.                                                          "this line is new added
+  ENDLOOP.                                                          "this line is new added
+
+  IF gv_cur_lvl NE c_fin_lvl.
+    LOOP AT SCREEN.
+      IF screen-name = 'ZICG_TA_MMLCAPPL-DRAFTS_DRAWN'
+      OR screen-name = 'ZICG_TA_MMLCAPPL-INSTRUC_FOR_BNK'.
+        screen-input       = 0.
+        screen-intensified = 1.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+
+* --------------------------------------------------------------------*
+* Credit Mode Dropdown
+* --------------------------------------------------------------------*
+  DATA: lt_credit_vrm TYPE vrm_values,
+        ls_credit_vrm TYPE vrm_value.
+
+  CLEAR lt_credit_vrm.
+
+  CLEAR ls_credit_vrm.
+  ls_credit_vrm-key  = '1'.
+  ls_credit_vrm-text = 'By Negotiation'.
+  APPEND ls_credit_vrm TO lt_credit_vrm.
+
+  CLEAR ls_credit_vrm.
+  ls_credit_vrm-key  = '2'.
+  ls_credit_vrm-text = 'By Payment'.
+  APPEND ls_credit_vrm TO lt_credit_vrm.
+
+  CLEAR ls_credit_vrm.
+  ls_credit_vrm-key  = '3'.
+  ls_credit_vrm-text = 'By Acceptance'.
+  APPEND ls_credit_vrm TO lt_credit_vrm.
+
+  CLEAR ls_credit_vrm.
+  ls_credit_vrm-key  = '4'.
+  ls_credit_vrm-text = 'By Deferred Payment'.
+  APPEND ls_credit_vrm TO lt_credit_vrm.
+
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'ZICG_TA_MMLCAPPL-CREDIT_MODE'
+      values = lt_credit_vrm.
+
+
+  PERFORM set_listbox_no_blank.                    "this line is new added - #2 dropdown mein blank line nahi
+ENDMODULE.                 " INIT_0105  OUTPUT
+
+
+
+*&---------------------------------------------------------------------*
+*& Include ZICG_LC_PBO_0107
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Module STATUS_0107 OUTPUT
+*&---------------------------------------------------------------------*
+MODULE status_0107 OUTPUT.
+  CLEAR fcode.
+
+* this block is new added - ZZLC_REL blank hai to transaction yahin
+* band karo. Warna gv_cur_lvl blank rehta hai, ALV_0107 ka koi level
+* branch match nahi hota, koi DELETE nahi chalti aur user ko SAARI
+* LCs dikh jaati hain (authorization gap). START-OF-SELECTION mein
+* rakhne se kaam nahi chalta, kyunki ZLCT01 dialog transaction hai
+* aur seedha screen par aati hai.
+  DATA: lv_chk_lvl TYPE numc2.                          "this line is new added
+  CLEAR lv_chk_lvl.                                      "this line is new added
+*  GET PARAMETER ID 'ZZLC_REL' FIELD lv_chk_lvl.         "this line is removed - ab ZLC_USR_VERT se (BG jaisa)
+  PERFORM load_lc_user_vert.                             "this line is new added - BG jaisa user table
+  lv_chk_lvl = gv_lcuv_lvl.                              "this line is new added
+  IF lv_chk_lvl IS INITIAL.                              "this line is new added
+*    MESSAGE 'LC Release Level (SU3 parameter ZZLC_REL) not maintained. Contact SAP team.' TYPE 'S' DISPLAY LIKE 'E'.   "this line is removed
+    MESSAGE 'User not maintained in ZLC_USR_VERT. Contact Admin.' TYPE 'S' DISPLAY LIKE 'E'.   "this line is changed - BG jaisa   "this line is changed - chhota kiya, status bar 73 char par kaat deta hai
+    LEAVE PROGRAM.                                       "this line is new added
+  ENDIF.                                                 "this line is new added
+
+  "this line is changed - sirf OPS (level 01) hi LC create kar sakta hai;
+  "koi bhi checker level (02, 03, 95...) ya Finance (99) create nahi karega
+  PERFORM get_user_release_level.
+  IF gv_cur_lvl NE c_ops_lvl
+     OR gv_lc_alloc_type NE c_normal.        "this line is new added - Amendment/Closure screen par Create buttons hamesha hide
+    APPEND 'CREATELC' TO fcode.
+    APPEND 'CREATE' TO fcode.
+    APPEND 'CREAREF' TO fcode.
+  ENDIF.
+
+  SET PF-STATUS 'PF0107' EXCLUDING fcode.
+*  this block is new added - screen 107 title ab allocation type ke
+*  hisaab se dynamic hoga (Normal/Amendment/Closure)
+  CASE gv_lc_alloc_type.
+    WHEN c_amend.
+      gv_process = 'LC Amendment'.
+    WHEN c_compl.
+      gv_process = 'LC Closure'.
+    WHEN OTHERS.
+      gv_process = 'LC Request'.
+  ENDCASE.
+
+*  SET TITLEBAR '107' WITH gv_process.   "this line is removed - ab role bhi
+* this block is new added - title mein user ka role (BG jaisa), jaise
+* "LC Initial Screen - LC Request - Checker 1"
+  DATA lv_title_107 TYPE string.
+  PERFORM get_lc_role_text.
+  lv_title_107 = |{ gv_process } - { gv_lc_role }|.
+  SET TITLEBAR '107' WITH lv_title_107.
+* end of new block
+ENDMODULE.
+
+
+MODULE alv_0107 OUTPUT.
+  IF it_lc_rep[] IS INITIAL.
+*   this line is new added - force ALV object rebuild whenever data
+*   is rebuilt, so fieldcat changes (like LC_STATUS_TXT) always show
+    IF cl_alv IS NOT INITIAL.
+      CALL METHOD cl_alv->free.
+      CLEAR cl_alv.
+    ENDIF.
+    IF cl_cont_alv IS NOT INITIAL.
+      CALL METHOD cl_cont_alv->free.
+      CLEAR cl_cont_alv.
+    ENDIF.
+
+    "Get user's release level
+    PERFORM get_user_release_level.
+
+    "=================================================================
+    " Get only the LATEST version of each LC (like BG)
+    "=================================================================
+    PERFORM get_lc_current_versions.
+*   this block is new added - BG jaisa: user ko sirf apne Company Code +
+*   Vertical (ZLC_USR_VERT) ki LC dikhein. Blank Company / ALL = sab.
+    IF gv_lcuv_allb NE 'X'.
+      DELETE it_lc_rep WHERE bukrs NOT IN gr_lcuv_bukrs.
+    ENDIF.
+    IF gv_lcuv_allv NE 'X'.
+      DELETE it_lc_rep WHERE vertical NOT IN gr_lcuv_vert.
+    ENDIF.
+*   end of new block
+
+    "=================================================================
+    " NOW FILTER THAT LATEST-VERSION DATA BY ALLOCATION TYPE & LEVEL
+    "=================================================================
+    "NEW:
+    IF gv_lc_alloc_type = c_normal.
+      "NORMAL LC (ZLCT01)
+      IF gv_cur_lvl = c_ops_lvl.
+        "OPS sees ALL active LCs (latest version each)
+        "this line is new added - amendment/closure in-progress LCs OPS list se bhi hide
+*  *       this line is changed - BG jaisa: Maker ko saari LC dikhein (Amendment /
+*       Closure wali bhi). Kholne par wo sirf Display mein khulengi (F01)
+*        DELETE it_lc_rep WHERE lc_zzverty = 'A' OR lc_zzverty = 'C'.
+
+      ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+        DELETE it_lc_rep WHERE lc_status NE c_pend_appr
+                            OR rel_seq NE gv_cur_lvl               "this line is new added - sirf apne hi turn ki LC dikhe
+                            OR ( lc_zzverty = 'A' OR lc_zzverty = 'C' ).
+
+
+      ELSEIF gv_cur_lvl = '95'.                              "this block is new added - Finance Checker
+        DELETE it_lc_rep WHERE lc_status NE c_pend_appr
+                            OR rel_seq NE '95'
+                            OR ( lc_zzverty = 'A' OR lc_zzverty = 'C' ).
+
+      ELSEIF gv_cur_lvl = c_aud_lvl.                         "this block is new added - Auditor (97), sirf apne turn ki LC
+        DELETE it_lc_rep WHERE lc_status NE c_pend_appr
+                            OR rel_seq NE c_aud_lvl
+                            OR ( lc_zzverty = 'A' OR lc_zzverty = 'C' ).
+
+*      ELSEIF gv_cur_lvl = '95'.                                        "this block is new added
+*        DELETE it_lc_rep WHERE lc_status NE c_pend_apli
+*                            OR zzpostfin_clr = 'X'
+*                            OR ( lc_zzverty = 'A' OR lc_zzverty = 'C' ).
+      ELSEIF gv_cur_lvl = c_fin_lvl.
+        DELETE it_lc_rep WHERE lc_status NE c_pend_apli          "this line is changed - A/C exclusion hataya (BG jaisa)
+                           AND lc_status NE c_applied
+                           AND lc_status NE c_live
+                           AND lc_status NE c_complete
+                           AND lc_status NE c_reject.
+
+      ELSE.                                    "this block is new added - ZZLC_REL blank ya koi unknown value (05, 07...) hone par
+        CLEAR it_lc_rep.                       "this line is new added - kuch bhi mat dikhao, warna user ko SAARI LCs dikh jaati hain
+      ENDIF.
+
+*    IF gv_lc_alloc_type = c_normal.
+*      "NORMAL LC (ZLCT01)
+*      IF gv_cur_lvl = c_ops_lvl.
+*        "OPS sees ALL active LCs (latest version each)
+*        "this line is new added - amendment/closure in-progress LCs OPS list se bhi hide
+*        DELETE it_lc_rep WHERE lc_zzverty = 'A' OR lc_zzverty = 'C'.
+*      ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+*        DELETE it_lc_rep WHERE lc_status NE c_pend_appr
+*                            OR ( lc_zzverty = 'A' OR lc_zzverty = 'C' ).
+*      ELSEIF gv_cur_lvl = c_fin_lvl.
+*        DELETE it_lc_rep WHERE ( lc_status NE c_pend_apli
+*                            AND lc_status NE c_applied
+*                            AND lc_status NE c_live
+*                            AND lc_status NE c_complete )
+*                            OR ( lc_zzverty = 'A' OR lc_zzverty = 'C' ).
+*      ENDIF.
+
+
+    ELSEIF gv_lc_alloc_type = c_amend.
+      "AMENDMENT (ZLCT02)
+      IF gv_cur_lvl = c_ops_lvl.
+        "OPS sees LIVE LCs (eligible to start new amendment) PLUS their own
+        "draft/rejected amendments (so they can resume/edit/send them)
+        DELETE it_lc_rep WHERE lc_status NE c_live
+                            AND NOT ( lc_zzverty EQ 'A' AND
+                                      ( lc_status EQ c_under_pro OR lc_status EQ c_reject ) ).
+      ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+        DELETE it_lc_rep WHERE lc_zzverty NE 'A' OR lc_status NE c_pend_appr
+                            OR rel_seq NE gv_cur_lvl.            "this line is new added - sirf apne turn ki amendment
+      ELSEIF gv_cur_lvl = '95'.
+        CLEAR it_lc_rep.                  "this line is changed - Finance Checker has no role in Amendment
+      ELSEIF gv_cur_lvl = c_fin_lvl.
+        DELETE it_lc_rep WHERE lc_zzverty NE 'A'
+          OR ( lc_status NE c_pend_apli AND lc_status NE c_applied
+           AND lc_status NE c_reject ).        "this line is new added - 95 se rejected amendment Finance ko dikhe
+      ELSE.
+        CLEAR it_lc_rep.        "this line is changed - blank/unknown ZZLC_REL ko kuch mat dikhao
+      ENDIF.
+
+*    ELSEIF gv_lc_alloc_type = c_amend.
+*      "AMENDMENT (ZLCT02)
+*      IF gv_cur_lvl = c_ops_lvl.
+*        "OPS sees LIVE LCs (eligible to start new amendment) PLUS their own
+*        "draft/rejected amendments (so they can resume/edit/send them)
+*        DELETE it_lc_rep WHERE lc_status NE c_live
+*                            AND NOT ( lc_zzverty EQ 'A' AND
+*                                      ( lc_status EQ c_under_pro OR lc_status EQ c_reject ) ).
+*      ELSEIF gv_cur_lvl = '02' OR gv_cur_lvl = '03'.
+*        DELETE it_lc_rep WHERE lc_zzverty NE 'A' OR lc_status NE c_pend_appr.
+*      ELSEIF gv_cur_lvl = c_fin_lvl.
+*        DELETE it_lc_rep WHERE lc_zzverty NE 'A'
+*          OR ( lc_status NE c_pend_apli AND lc_status NE c_applied ).
+*      ELSE.
+*        DELETE it_lc_rep WHERE lc_status NE c_live.
+*      ENDIF.
+
+      "NEW - ##### Finance ## LIVE LC's #####, #### #### blank
+    ELSEIF gv_lc_alloc_type = c_compl.
+      "CLOSURE (ZLCT03) - No Maker-Checker, Finance Direct
+      IF gv_cur_lvl = c_fin_lvl.
+        DELETE it_lc_rep WHERE lc_status NE c_live                                   "this line is changed
+                           AND NOT ( lc_zzverty EQ 'C' AND lc_status EQ c_under_pro ). "this line is new added - saved closure draft bhi dikhe
+      ELSE.
+        CLEAR it_lc_rep.
+      ENDIF.
+    ENDIF.
+    "Apply additional filters if set
+*   this block is changed - LC Number From / To range (pehle sirf ek LC)
+*    IF zicg_ta_mmlcappl-lcintnum IS NOT INITIAL.                      "this line is removed
+**     this line is new added - '217' type kiya to '0010000217' banao,
+**     warna DB value se match nahi hota aur list khaali aati thi
+*      zicg_ta_mmlcappl-lcintnum = |{ zicg_ta_mmlcappl-lcintnum ALPHA = IN }|.  "this line is removed
+*      DELETE it_lc_rep WHERE lcintnum NE zicg_ta_mmlcappl-lcintnum.   "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-lcintnum IS NOT INITIAL.                       "this block is new added
+      zicg_ta_mmlcappl-lcintnum = |{ zicg_ta_mmlcappl-lcintnum ALPHA = IN }|.  "10 digit, leading zero ke saath
+    ENDIF.
+    IF gv_lcnum_to IS NOT INITIAL.
+      gv_lcnum_to = |{ gv_lcnum_to ALPHA = IN }|.
+    ENDIF.
+    IF zicg_ta_mmlcappl-lcintnum IS NOT INITIAL AND gv_lcnum_to IS INITIAL.
+      DELETE it_lc_rep WHERE lcintnum NE zicg_ta_mmlcappl-lcintnum.   "sirf From - ek hi LC (pehle jaisa)
+    ELSEIF zicg_ta_mmlcappl-lcintnum IS INITIAL AND gv_lcnum_to IS NOT INITIAL.
+      DELETE it_lc_rep WHERE lcintnum GT gv_lcnum_to.                 "sirf To - us LC tak saari
+    ELSEIF zicg_ta_mmlcappl-lcintnum IS NOT INITIAL AND gv_lcnum_to IS NOT INITIAL.
+      DELETE it_lc_rep WHERE lcintnum LT zicg_ta_mmlcappl-lcintnum    "From se To tak saari
+                          OR lcintnum GT gv_lcnum_to.
+    ENDIF.                                                             "end of new block
+*   this block is changed - screen 107 ke fields ZICG_TA_MMLCAPPL-xxx hain,
+*   WA_LC_SEL screen se kabhi bharta hi nahi tha, isliye filter lagta nahi tha
+*    IF wa_lc_sel-lc_category IS NOT INITIAL.                          "this line is removed
+*      DELETE it_lc_rep WHERE lc_category NE wa_lc_sel-lc_category.    "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-lc_category IS NOT INITIAL.                    "this line is changed - was wa_lc_sel-lc_category
+      DELETE it_lc_rep WHERE lc_category NE zicg_ta_mmlcappl-lc_category. "this line is changed - was wa_lc_sel-lc_category
+    ENDIF.
+*    IF wa_lc_sel-bukrs IS NOT INITIAL.                                "this line is removed
+*      DELETE it_lc_rep WHERE bukrs NE wa_lc_sel-bukrs.                "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-bukrs IS NOT INITIAL.                          "this line is changed - was wa_lc_sel-bukrs
+      DELETE it_lc_rep WHERE bukrs NE zicg_ta_mmlcappl-bukrs.          "this line is changed - was wa_lc_sel-bukrs
+    ENDIF.
+*    IF wa_lc_sel-rel_seq IS NOT INITIAL.                              "this line is removed
+*      DELETE it_lc_rep WHERE rel_seq NE wa_lc_sel-rel_seq.            "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-rel_seq IS NOT INITIAL.                        "this line is changed - was wa_lc_sel-rel_seq
+      DELETE it_lc_rep WHERE rel_seq NE zicg_ta_mmlcappl-rel_seq.      "this line is changed - was wa_lc_sel-rel_seq
+    ENDIF.
+*    IF wa_lc_sel-lc_status IS NOT INITIAL.                            "this line is removed
+*      DELETE it_lc_rep WHERE lc_status NE wa_lc_sel-lc_status.        "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-lc_status IS NOT INITIAL.                      "this line is changed - was wa_lc_sel-lc_status (screen field LC_STATUS hona chahiye)
+      DELETE it_lc_rep WHERE lc_status NE zicg_ta_mmlcappl-lc_status.  "this line is changed - was wa_lc_sel-lc_status
+    ENDIF.
+*    IF wa_lc_sel-lifnr IS NOT INITIAL.                                "this line is removed
+*      DELETE it_lc_rep WHERE lifnr NE wa_lc_sel-lifnr.                "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-lifnr IS NOT INITIAL.                          "this line is changed - was wa_lc_sel-lifnr
+      zicg_ta_mmlcappl-lifnr = |{ zicg_ta_mmlcappl-lifnr ALPHA = IN }|. "this line is new added - '1000' ko '0000001000' banao, warna match nahi hota
+      DELETE it_lc_rep WHERE lifnr NE zicg_ta_mmlcappl-lifnr.          "this line is changed - was wa_lc_sel-lifnr
+    ENDIF.
+*    IF wa_lc_sel-vertical IS NOT INITIAL.                             "this line is removed
+*      DELETE it_lc_rep WHERE vertical NE wa_lc_sel-vertical.          "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-vertical IS NOT INITIAL.                       "this line is changed - was wa_lc_sel-vertical
+      DELETE it_lc_rep WHERE vertical NE zicg_ta_mmlcappl-vertical.    "this line is changed - was wa_lc_sel-vertical
+    ENDIF.
+*   this block is new added - BG jaisa Financial Year filter (screen 107)
+    IF zicg_ta_mmlcappl-gjahr IS NOT INITIAL.
+      DELETE it_lc_rep WHERE gjahr NE zicg_ta_mmlcappl-gjahr.
+    ENDIF.
+*   end of new block
+*    IF wa_lc_sel-hbkid IS NOT INITIAL.                                "this line is removed
+*      DELETE it_lc_rep WHERE hbkid NE wa_lc_sel-hbkid.                "this line is removed
+*    ENDIF.                                                            "this line is removed
+    IF zicg_ta_mmlcappl-hbkid IS NOT INITIAL.                          "this line is changed - was wa_lc_sel-hbkid
+      DELETE it_lc_rep WHERE hbkid NE zicg_ta_mmlcappl-hbkid.          "this line is changed - was wa_lc_sel-hbkid
+    ENDIF.
+*   this block is new added - #25 External LC No se search (bank ka LC number).
+*   Number ka koi bhi hissa likho, contains search (CP case-insensitive hai).
+    IF zicg_ta_mmlcappl-lcdocno IS NOT INITIAL.
+      DATA(lv_ext_pat) = |*{ zicg_ta_mmlcappl-lcdocno }*|.
+      DELETE it_lc_rep WHERE lcdocno NP lv_ext_pat.
+    ENDIF.
+* end of new block
+*    IF wa_lc_sel-hktid IS NOT INITIAL.                                "this line is removed
+*      DELETE it_lc_rep WHERE hktid NE wa_lc_sel-hktid.                "this line is removed
+*    ENDIF.                                                            "this line is removed
+*    IF zicg_ta_mmlcappl-hktid IS NOT INITIAL.                         "this line is removed - Account ID field screen 107 se hataya
+*      DELETE it_lc_rep WHERE hktid NE zicg_ta_mmlcappl-hktid.         "this line is removed
+*    ENDIF.                                                            "this line is removed
+
+*   this block is new added - PO Number filter. PO lines (ZICG_TA_LCAP_TRN)
+*   se, kyunki header EBELN purana/copy hua ho sakta hai aur ek LC mein
+*   5 tak PO hote hain
+    IF zicg_ta_mmlcappl-ebeln IS NOT INITIAL
+       AND it_lc_rep[] IS NOT INITIAL.
+      DATA: lt_po_lc TYPE SORTED TABLE OF zicg_ta_mmlcappl-lcintnum
+                     WITH UNIQUE KEY table_line.
+      CLEAR lt_po_lc.
+      SELECT DISTINCT lcintnum FROM zicg_ta_lcap_trn
+        WHERE ebeln = @zicg_ta_mmlcappl-ebeln
+        INTO TABLE @lt_po_lc.
+      LOOP AT it_lc_rep INTO DATA(ls_po_chk).
+        READ TABLE lt_po_lc WITH TABLE KEY table_line = ls_po_chk-lcintnum
+             TRANSPORTING NO FIELDS.
+        IF sy-subrc <> 0.
+          DELETE it_lc_rep.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+*   this block is new added - Site (Plant) filter. LC ke PO kis plant ke
+*   hain (EKPO-WERKS). Screen field BUPLA hai, par value plant code hi hai.
+    IF zicg_ta_mmlcappl-bupla IS NOT INITIAL
+       AND it_lc_rep[] IS NOT INITIAL.
+      DATA: lt_pl_lc TYPE SORTED TABLE OF zicg_ta_mmlcappl-lcintnum
+                     WITH UNIQUE KEY table_line.
+      CLEAR lt_pl_lc.
+      SELECT DISTINCT a~lcintnum
+        FROM zicg_ta_lcap_trn AS a
+        INNER JOIN ekpo AS b ON b~ebeln = a~ebeln
+        WHERE b~werks = @zicg_ta_mmlcappl-bupla
+          AND b~loekz = @space
+        INTO TABLE @lt_pl_lc.
+      LOOP AT it_lc_rep INTO DATA(ls_pl_chk).
+        READ TABLE lt_pl_lc WITH TABLE KEY table_line = ls_pl_chk-lcintnum
+             TRANSPORTING NO FIELDS.
+        IF sy-subrc <> 0.
+          DELETE it_lc_rep.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+  ENDIF.
+
+  CHECK it_lc_rep[] IS NOT INITIAL.
+  IF cl_alv IS INITIAL.
+    CREATE OBJECT cl_cont_alv
+      EXPORTING
+        container_name = 'CC_ALV'.
+    CREATE OBJECT cl_alv
+      EXPORTING
+        i_parent = cl_cont_alv.
+    CLEAR g_layout.
+    PERFORM alv_layout USING 'LC Application Report'.
+    CLEAR it_fieldcat.
+    PERFORM alv_107_fieldcat.
+    CLEAR: wa_sort, it_sort.                "this line is changed - har rebuild par sort entry dobara judti thi
+    wa_sort-fieldname = 'LCINTNUM'.
+*    wa_sort-up = 'X'.                    "this line is removed - #12 purani LC pehle aati thi
+    wa_sort-down = 'X'.                    "this line is new added - #12 naya LC sabse upar
+    APPEND wa_sort TO it_sort.
+    CALL METHOD cl_alv->set_table_for_first_display
+      EXPORTING
+        is_layout       = g_layout
+        i_save          = 'A'
+      CHANGING
+        it_sort         = it_sort
+        it_outtab       = it_lc_rep[]
+        it_fieldcatalog = it_fieldcat.
+    CREATE OBJECT event_receiver1.
+    SET HANDLER event_receiver1->handle_double_click_0107 FOR cl_alv.
+    SET HANDLER event_receiver1->handle_hotspot_click_0107 FOR cl_alv.
+  ELSE.
+    CALL METHOD cl_alv->refresh_table_display.
+  ENDIF.
+ENDMODULE.
+
+
+*&---------------------------------------------------------------------*
+*& Module SET_DROP_DOWN_0107 OUTPUT
+*&---------------------------------------------------------------------*
+MODULE set_drop_down_0107 OUTPUT.
+* this block is removed - WA_LC_SEL-xxx naam screen 107 par hai hi nahi, aur
+* it_vrm_xxx kahin bhare bhi nahi jaate the, isliye dropdown kabhi nahi aata tha
+*  IF it_vrm_bukrs[] IS NOT INITIAL.
+*    CALL FUNCTION 'VRM_SET_VALUES'
+*      EXPORTING
+*        id     = 'WA_LC_SEL-BUKRS'
+*        values = it_vrm_bukrs.
+*  ENDIF.
+*  IF it_vrm_hbkid[] IS NOT INITIAL.
+*    CALL FUNCTION 'VRM_SET_VALUES'
+*      EXPORTING
+*        id     = 'WA_LC_SEL-HBKID'
+*        values = it_vrm_hbkid.
+*  ENDIF.
+*  IF it_vrm_hktid[] IS NOT INITIAL.
+*    CALL FUNCTION 'VRM_SET_VALUES'
+*      EXPORTING
+*        id     = 'WA_LC_SEL-HKTID'
+*        values = it_vrm_hktid.
+*  ENDIF.
+  PERFORM fill_dropdown_0107.        "this line is new added - BG jaisa: dropdown values LC data se
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module SET_SCREEN_0107 OUTPUT
+*&---------------------------------------------------------------------*
+MODULE set_screen_0107 OUTPUT.
+  LOOP AT SCREEN.
+    IF gv_lc_mode NE c_change.
+      IF screen-name = 'WA_LC_SEL-REL_SEQ'
+      OR screen-name = 'WA_LC_SEL-STATUS'.
+        screen-input = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDIF.
+  ENDLOOP.
+ENDMODULE.
+
+
+MODULE status_0202 OUTPUT.
+  SET PF-STATUS 'PF0202'.
+  SET TITLEBAR '202' WITH zicg_ta_mmlcappl-lcintnum zicg_ta_mmlcappl-versb.
+ENDMODULE.
+
+MODULE tbl_rel_hist_change_tc_attr OUTPUT.
+  DESCRIBE TABLE it_rel_hist LINES tbl_rel_hist-lines.
+ENDMODULE.
+
+MODULE tbl_rel_hist_get_lines OUTPUT.
+  g_tbl_rel_hist_lines = sy-loopc.
+ENDMODULE.
+
+
+
+*&---------------------------------------------------------------------*
+*& Module CHECK_TAB OUTPUT
+*&---------------------------------------------------------------------*
+MODULE check_tab OUTPUT.
+  IF flag_text NE 1.
+    FREE lhead.
+    LOOP AT ttab.
+      lhead-tdobject = ttab-tdobject.
+      lhead-tdid     = ttab-tdid.
+      lhead-tdname   = gv_tdname.
+      lhead-tdspras  = 'E'.
+      lhead-tdlinesize = 72.
+      lhead-tdform   = 'SYSTEM'.
+      lhead-mandt    = sy-mandt.
+      APPEND lhead.
+      CLEAR lhead.
+    ENDLOOP.
+    READ TABLE lhead INDEX 1.
+  ELSE.
+    READ TABLE lhead WITH KEY tdid = g_node_key
+                              spras(1) = sy-langu.
+    IF sy-subrc NE 0.
+      READ TABLE lhead WITH KEY tdid = g_node_key.
+    ENDIF.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module STATUS_0901 OUTPUT
+*&---------------------------------------------------------------------*
+MODULE status_0901 OUTPUT.
+  SET PF-STATUS 'PF0901'.
+  SET TITLEBAR '901' WITH gv_process.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module SPLITTER_CONTROL_OBJECT OUTPUT
+*&---------------------------------------------------------------------*
+MODULE splitter_control_object OUTPUT.
+  IF gv_splitter IS INITIAL.
+    CREATE OBJECT g_custom_container1
+      EXPORTING
+        container_name = 'SPLITTER_CONTAINER'.
+    CREATE OBJECT gv_splitter
+      EXPORTING
+        parent        = g_custom_container1
+        orientation   = 1
+        sash_position = 30.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module TEXT_EDITOR_OBJECT OUTPUT
+*&---------------------------------------------------------------------*
+MODULE text_editor_object OUTPUT.
+  IF editor IS INITIAL.
+    CREATE OBJECT editor
+      EXPORTING
+        parent                 = gv_splitter->bottom_right_container
+        wordwrap_mode          = cl_gui_textedit=>wordwrap_at_windowborder
+      EXCEPTIONS
+        error_cntl_create      = 1
+        error_cntl_init        = 2
+        error_cntl_link        = 3
+        error_dp_create        = 4
+        gui_type_not_supported = 5.
+
+    CALL METHOD editor->set_statusbar_mode
+      EXPORTING
+        statusbar_mode         = editor->false
+      EXCEPTIONS
+        error_cntl_call_method = 1
+        invalid_parameter      = 2
+        OTHERS                 = 3.
+
+    CALL METHOD editor->register_event_dblclick
+      EXCEPTIONS
+        error_regist_event       = 1
+        error_unregist_event     = 2
+        cntl_error               = 3
+        event_already_registered = 4
+        event_not_registered     = 5
+        OTHERS                   = 6.
+
+    IF event_receiver IS INITIAL.
+      CREATE OBJECT event_receiver.
+    ENDIF.
+    SET HANDLER event_receiver->event_handler_dblclick FOR editor.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module TREE_CONTROL_OBJECT OUTPUT
+*&---------------------------------------------------------------------*
+MODULE tree_control_object OUTPUT.
+  IF gv_tree IS INITIAL.
+    PERFORM create_and_init_gv_tree.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& Module ASSIGN_TEXT_TO_STREAM OUTPUT
+*&---------------------------------------------------------------------*
+MODULE assign_text_to_stream OUTPUT.
+  IF flag_text NE 1.
+    flag_text = 1.
+    READ TABLE lhead INDEX 1.
+  ENDIF.
+  MOVE-CORRESPONDING lhead TO xthead.
+  PERFORM text_inline_read USING xthead CHANGING flag_read.
+  PERFORM text_control_set_text_table.
+  PERFORM set_selected_node.
+ENDMODULE.
+
+
+
+*&---------------------------------------------------------------------*
+*& Module STATUS_0902 OUTPUT
+*&---------------------------------------------------------------------*
+MODULE status_0902 OUTPUT.
+  FREE: fcode.
+  IF gv_lc_mode EQ c_display
+  OR mcode = 'DISP'.                       "this line is new added - Checker/95/97 upload-delete na kar sake
+    APPEND 'NEWIMG' TO fcode.
+    APPEND 'DELIMG' TO fcode.
+  ENDIF.
+  IF it_attch[] IS INITIAL.
+    APPEND 'DELIMG' TO fcode.
+    APPEND 'DISP'   TO fcode.
+  ENDIF.
+  SET PF-STATUS 'PF0902' EXCLUDING fcode.
+  SET TITLEBAR '902' WITH gv_process.
+
+  FREE it_attach.
+  CLEAR wa_attach.
+  LOOP AT it_attch INTO wa_attch WHERE del IS INITIAL.
+    MOVE-CORRESPONDING wa_attch TO wa_attach.
+    APPEND wa_attach TO it_attach.
+    CLEAR wa_attach.
+  ENDLOOP.
+ENDMODULE.
+
+MODULE tbl_att_change_tc_attr OUTPUT.
+  DESCRIBE TABLE it_attach LINES tbl_att-lines.
+ENDMODULE.
+
+MODULE tbl_att_get_lines OUTPUT.
+* this block is changed - purane version ki file bhi select ho sake (Display ke liye)
+*  IF wa_attach-versb NE gv_cur_versb.
+*    LOOP AT SCREEN.
+*      IF screen-name EQ 'WA_ATTACH-SEL'.
+*        screen-input = 0.
+*        MODIFY SCREEN.
+*      ENDIF.
+*    ENDLOOP.
+*  ENDIF.
+  g_tbl_att_lines = sy-loopc.
+ENDMODULE.
+*   *&---------------------------------------------------------------------*
+*   *& Module INIT_106 OUTPUT              "this MODULE is new added
+*   *& Vendor Bank Details - display/checker mode me read-only
+*   *&---------------------------------------------------------------------*
+MODULE init_106 OUTPUT.
+  IF mcode = 'DISP'
+     OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).
+    LOOP AT SCREEN.
+      screen-input       = 0.
+      screen-intensified = 1.
+      MODIFY SCREEN.
+    ENDLOOP.
+  ENDIF.
+ENDMODULE.
+
+*&---------------------------------------------------------------------*
+*& this block is new added - #21 46A/47A popup (screen 0903)
+*&---------------------------------------------------------------------*
+MODULE status_0903 OUTPUT.
+  CLEAR gt_ltxt_ex.
+  IF gv_ltxt_ro = 'X'.                     "display / checker -> Save button nahi
+    APPEND 'LTSAVE' TO gt_ltxt_ex.
+  ENDIF.
+  SET PF-STATUS 'PF0903' EXCLUDING gt_ltxt_ex.
+  SET TITLEBAR '903' WITH gv_ltxt_title.
+ENDMODULE.
+
+MODULE ltxt_editor_0903 OUTPUT.
+  CHECK go_ltxt_edit IS INITIAL.
+  CREATE OBJECT go_ltxt_cont
+    EXPORTING
+      container_name = 'CC_LTXT'
+    EXCEPTIONS
+      OTHERS         = 1.
+  CREATE OBJECT go_ltxt_edit
+    EXPORTING
+      parent                     = go_ltxt_cont
+      wordwrap_mode              = cl_gui_textedit=>wordwrap_at_windowborder   "this line is changed - #21 wrap sirf dikhane ke liye
+      wordwrap_to_linebreak_mode = cl_gui_textedit=>false                      "this line is changed - wrap par line break nahi
+    EXCEPTIONS
+      OTHERS                     = 1.
+  CALL METHOD go_ltxt_edit->set_toolbar_mode
+    EXPORTING
+      toolbar_mode = cl_gui_textedit=>false
+    EXCEPTIONS
+      OTHERS       = 1.
+  CALL METHOD go_ltxt_edit->set_statusbar_mode
+    EXPORTING
+      statusbar_mode = cl_gui_textedit=>false
+    EXCEPTIONS
+      OTHERS         = 1.
+  CALL METHOD go_ltxt_edit->set_textstream                  "this line is changed - #21 poora text string se
+    EXPORTING
+      text   = gv_ltxt_str
+    EXCEPTIONS
+      OTHERS = 1.
+  IF gv_ltxt_ro = 'X'.
+    CALL METHOD go_ltxt_edit->set_readonly_mode
+      EXPORTING
+        readonly_mode = cl_gui_textedit=>true
+      EXCEPTIONS
+        OTHERS        = 1.
+  ENDIF.
+ENDMODULE.
+* end of new block

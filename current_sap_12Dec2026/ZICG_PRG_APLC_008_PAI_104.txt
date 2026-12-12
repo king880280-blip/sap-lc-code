@@ -1,0 +1,449 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PAI_104
+*&---------------------------------------------------------------------*
+
+
+*&---------------------------------------------------------------------*
+*&      Module  get_banknm  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE GET_BANKNM INPUT.
+  SELECT SINGLE * FROM T012
+  WHERE  BUKRS = ZICG_TA_MMLCAPPL-BUKRS
+  AND    HBKID = ZICG_TA_MMLCAPPL-HBKID.
+  IF SY-SUBRC = 0.
+    SELECT SINGLE * FROM BNKA
+    WHERE  BANKS = T012-BANKS                 "this line is new added - bank country bhi, warna galat row (branch blank)
+    AND    BANKL = T012-BANKL.
+    IF SY-SUBRC = 0.
+    ENDIF.
+  ENDIF.
+
+* this line is new added - fetch bank commission from ZLC_BANK_RATE_H/I
+  PERFORM get_bank_commission.
+
+* this block is new added - House Bank badla: purana Account ID hatao,
+* bank ka ek hi account (T012K) ho to wahi bhar do (CC account no. letter mein)
+  DATA: lt_hktid TYPE STANDARD TABLE OF t012k-hktid.
+  CLEAR: zicg_ta_mmlcappl-hktid, lt_hktid.
+  SELECT hktid FROM t012k INTO TABLE lt_hktid
+    WHERE bukrs = zicg_ta_mmlcappl-bukrs
+      AND hbkid = zicg_ta_mmlcappl-hbkid.
+  IF lines( lt_hktid ) = 1.
+    READ TABLE lt_hktid INTO zicg_ta_mmlcappl-hktid INDEX 1.
+  ENDIF.
+
+* this line is new added - 42a Drawee House Bank se overwrite (Finance baad mein edit kar sakta hai)
+  PERFORM prefill_bank_texts USING 'X'.
+ENDMODULE.                 " get_banknm  INPUT
+
+*&---------------------------------------------------------------------*
+*&      Module  get_bnkacc  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE GET_BNKACC INPUT.
+* this block is removed - ACCTYP ab Finance ka typed CC Account No. hai,
+* HKTID badalne par overwrite nahi hona chahiye
+*  IF ZICG_TA_MMLCAPPL-HKTID(2) = 'CC'.
+*    ZICG_TA_MMLCAPPL-ACCTYP = 'CASH CREDIT A/C'.
+*  ELSEIF ZICG_TA_MMLCAPPL-HKTID(2) = 'CA'.
+*    ZICG_TA_MMLCAPPL-ACCTYP = 'CURRENT A/C'.
+*  ENDIF.
+  SELECT SINGLE * FROM T012K
+  WHERE  BUKRS = ZICG_TA_MMLCAPPL-BUKRS
+  AND    HBKID = ZICG_TA_MMLCAPPL-HBKID
+  AND    HKTID = ZICG_TA_MMLCAPPL-HKTID.
+ENDMODULE.                 " get_bnkacc  INPUT
+
+*{   INSERT         GDVK901322                                        1
+*&---------------------------------------------------------------------*
+*&      Module  user_command_104  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE USER_COMMAND_104 INPUT.
+
+* this block is new added - server side guard: House Bank / CC Account No.
+* sirf Finance (99) badal sakta hai, aur status 03 / Live par koi nahi.
+* Screen grey na ho (purana PBO / flow logic) tab bhi galat value hatao.
+  IF gv_cur_lvl NE c_fin_lvl
+  OR zicg_ta_mmlcappl-lc_status EQ c_applied
+  OR ( zicg_ta_mmlcappl-lc_status EQ c_live AND gv_lc_alloc_type EQ c_normal ).
+    zicg_ta_mmlcappl-hbkid  = gs_lc_104-hbkid.
+    zicg_ta_mmlcappl-acctyp = gs_lc_104-acctyp.
+  ENDIF.
+
+* Calculate Utilized LC Amount in INR on LC Real Value.
+* this block is changed - pehle har PAI par (display / checker mein bhi)
+* UTILAMNT = WKURS * LCREALAMT hota tha. INR LC mein WKURS blank ho to
+* UTILAMNT 0 save hota tha aur LC bank limit mein ginni band ho jaati thi.
+* Ab sirf Finance (99) edit mode mein, aur CALC_LC_REAL_UTIL jaisa logic.
+  IF mcode NE 'DISP' AND gv_cur_lvl EQ c_fin_lvl.
+    IF zicg_ta_mmlcappl-waers IS INITIAL
+    OR zicg_ta_mmlcappl-waers = loc_waers.
+      zicg_ta_mmlcappl-utilamnt = zicg_ta_mmlcappl-lcrealamt.     "INR - rate ki zaroorat nahi
+    ELSEIF zicg_ta_mmlcappl-wkurs IS NOT INITIAL.
+      PERFORM conv_curr USING    zicg_ta_mmlcappl-lcrealamt
+                        CHANGING zicg_ta_mmlcappl-utilamnt.
+    ELSE.
+      MESSAGE S499(SY) WITH 'Please maintain Exchange Rate to Calc Utilized LC Amt INR'.
+    ENDIF.
+  ENDIF.
+
+
+* this block is changed - pehle sirf 'SUB' par gv_104_ok = 'X' tha. Agar
+* popup ka tick (green check) kisi aur fcode se band hota hai (screen 104
+* Next Screen = 0), to House Bank wapas purana (blank) ho jaata tha.
+* Ab sirf Cancel / Back / Exit par changes discard, baaki sab par rakho.
+  IF sy-ucomm EQ 'BACK' OR sy-ucomm EQ 'EXIT' OR sy-ucomm EQ 'CAN'.
+    CLEAR gv_104_ok.
+  ELSE.
+    gv_104_ok = 'X'.
+  ENDIF.
+
+   CASE sy-ucomm.
+    WHEN 'SUB'.
+      SET SCREEN 0.
+      LEAVE SCREEN.
+    WHEN 'BACK' OR 'EXIT' OR 'CAN'.
+      SET SCREEN 0.
+      LEAVE SCREEN.
+  ENDCASE.
+ENDMODULE.                 " user_command_104  INPUT
+
+*}   INSERT
+
+
+*Messages
+*----------------------------------------------------------
+*
+* Message class: SY
+*499   & & & &
+*&---------------------------------------------------------------------*
+*&      Module  F4_HBKID  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE f4_hbkid INPUT.
+
+  DATA : dynpfld_mapping TYPE TABLE OF dselc WITH HEADER LINE,
+         return_tab      TYPE TABLE OF ddshretval WITH HEADER LINE,
+         field_tab       TYPE TABLE OF dfies.
+
+* this block is new added - explicit type banaya, kyunki AVAIL_LIMIT
+* column add karna hai jo original SELECT se nahi aata
+* this block is changed - HBKID pehla column: select karne par field
+* mein Company Code (1000) aa jaata tha, kyunki F4 pehle column ki value
+* lauta raha tha. Ab pehla column hi House Bank hai.
+  TYPES: BEGIN OF ty_hbkid_f4,
+           hbkid       TYPE zlc_bank_rate_h-hbkid,
+           bukrs       TYPE zlc_bank_rate_h-bukrs,
+           bankl       TYPE t012-bankl,
+           banka       TYPE bnka-banka,
+*          avail_limit TYPE char20,     "this line is removed - header "Char20" aata tha
+           avail_limit TYPE zlc_de_avail_limit, "this line is changed - SE11 data element (CHAR 20, label Available Limit). CHAR hi hai, isliye ASSIGN_LENGTH_0 dump nahi     "this line is changed - pehle CURR (lcrealamt) tha; is structure mein
+*currency-reference field nahi hai, isliye F4IF_INT_TABLE_VALUE_REQUEST ke andar ASSIGN_LENGTH_0 dump aata tha
+         END OF ty_hbkid_f4.
+
+  DATA: lit_hbkid     TYPE TABLE OF ty_hbkid_f4,
+        lv_lamnt_char TYPE zicg_ta_bank_lt-lamnt,
+        lv_limit_amt  TYPE zicg_ta_mmlcappl-lcrealamt,
+        lv_util_amt   TYPE zicg_ta_mmlcappl-lcrealamt,
+        lv_avail_num  TYPE zicg_ta_mmlcappl-lcrealamt.   "this line is new added - numeric calculation isme hoti hai, display ke liye CHAR field mein WRITE karte hain
+
+  REFRESH : field_tab[],
+            return_tab[],
+            dynpfld_mapping[].
+
+  SELECT DISTINCT a~bukrs,
+         a~hbkid,
+         b~bankl,
+         c~banka
+
+         FROM zlc_bank_rate_h AS a
+         INNER JOIN t012 AS b
+          ON b~mandt = @sy-mandt
+         AND b~bukrs = a~bukrs
+         AND b~hbkid = a~hbkid
+         INNER JOIN bnka AS c
+          ON c~mandt = @sy-mandt
+         AND c~bankl = b~bankl
+
+         CLIENT SPECIFIED
+         INTO CORRESPONDING FIELDS OF TABLE @lit_hbkid
+         WHERE a~mandt = @sy-mandt
+           AND a~bukrs = @zicg_ta_mmlcappl-bukrs
+           AND a~datab <= @sy-datum
+           AND a~datbi >= @sy-datum.
+
+  CHECK lit_hbkid[] IS NOT INITIAL.
+
+* this block is new added - har bank ke liye live Available Limit
+* calculate karo (F4 list mein dikhane ke liye) - same logic jo
+* GET_LC_REMAINING_BALANCE mein hai: LAMNT (CHAR) safe-convert,
+* aur sirf latest VERSB per LC count, current LC exclude
+  LOOP AT lit_hbkid ASSIGNING FIELD-SYMBOL(<fs_hbkid>).
+    CLEAR: lv_lamnt_char, lv_limit_amt, lv_util_amt, lv_avail_num.
+
+    SELECT SINGLE lamnt FROM zicg_ta_bank_lt
+      INTO lv_lamnt_char
+      WHERE bukrs        = <fs_hbkid>-bukrs
+        AND hbkid        = <fs_hbkid>-hbkid
+        AND vfrom       <= sy-datum
+        AND valid_to_dat >= sy-datum.
+
+    CONDENSE lv_lamnt_char.
+    IF lv_lamnt_char CO '0123456789.,- '.
+      TRY.
+          lv_limit_amt = lv_lamnt_char.
+        CATCH cx_sy_conversion_no_number.
+          CLEAR lv_limit_amt.
+      ENDTRY.
+    ENDIF.
+
+* this block is changed - constants use kiye hardcoded '02','03','99'
+* ki jagah; @ lagane par SELECT strict mode mein chala jata hai, isliye
+* har ABAP variable ko @ lagana zaroori hai
+    SELECT SUM( x~utilamnt ) FROM zicg_ta_mmlcappl AS x
+      INTO @lv_util_amt
+      WHERE x~bukrs     = @<fs_hbkid>-bukrs
+        AND x~hbkid     = @<fs_hbkid>-hbkid
+        AND x~status    = 'X'
+        AND ( x~lc_status IN ( @c_pend_apli, @c_applied, @c_live )        "this line is changed
+           OR ( x~lc_zzverty IN ( 'A', 'C' )                              "this line is new added
+            AND x~lc_status IN ( @c_under_pro, @c_pend_appr ) ) )         "this line is new added
+        AND x~lcintnum <> @zicg_ta_mmlcappl-lcintnum
+        AND x~versb     = ( SELECT MAX( versb )
+                               FROM zicg_ta_mmlcappl
+                               WHERE lcintnum = x~lcintnum
+                                 AND bukrs    = x~bukrs
+                                 AND gjahr    = x~gjahr
+                                 AND status   = 'X' ).        "this line is new added - cancelled amendment version ignore
+    IF sy-subrc <> 0.
+      CLEAR lv_util_amt.
+    ENDIF.
+
+    lv_avail_num = lv_limit_amt - lv_util_amt.        "this line is changed - numeric me calculate, CHAR me nahi
+
+*   this block is new added - agar bank ka limit master maintain hi
+*   nahi hai (LAMNT 0/blank), to utilisation minus karke negative
+*   dikhana galat picture deta hai - zero rakho
+    IF lv_limit_amt IS INITIAL.
+      CLEAR lv_avail_num.
+    ENDIF.
+
+    WRITE lv_avail_num TO <fs_hbkid>-avail_limit CURRENCY 'INR'.   "this line is new added - formatted text F4 ko
+    CONDENSE <fs_hbkid>-avail_limit.                               "this line is new added
+  ENDLOOP.
+
+  CHECK lit_hbkid[] IS NOT INITIAL.
+
+  REFRESH DYNPFLD_MAPPING.
+  DYNPFLD_MAPPING-FLDNAME   = 'F0001'.       "this line is changed - HBKID ab pehla column (pehle F0002)
+  DYNPFLD_MAPPING-DYFLDNAME =  'ZICG_TA_MMLCAPPL-HBKID'. "fnam.
+  APPEND DYNPFLD_MAPPING.
+  CLEAR DYNPFLD_MAPPING.
+
+  DYNPFLD_MAPPING-FLDNAME   = 'F0004'.
+  DYNPFLD_MAPPING-DYFLDNAME =  'BNKA-BANKA'..
+  APPEND DYNPFLD_MAPPING.
+  CLEAR DYNPFLD_MAPPING.
+
+  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+    EXPORTING
+      RETFIELD        = 'HBKID'
+      DYNPPROG        = SY-REPID
+      DYNPNR          = SY-DYNNR
+      DYNPROFIELD     = 'ZICG_TA_MMLCAPPL-HBKID'
+      VALUE_ORG       = 'S'
+    TABLES
+      VALUE_TAB       = LIT_HBKID
+      FIELD_TAB       = FIELD_TAB[]
+      RETURN_TAB      = RETURN_TAB[]
+      DYNPFLD_MAPPING = DYNPFLD_MAPPING
+    EXCEPTIONS
+      PARAMETER_ERROR = 1
+      NO_VALUES_FOUND = 2
+      OTHERS          = 3.
+  IF SY-SUBRC <> 0.
+  ENDIF.
+
+ENDMODULE.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+**&---------------------------------------------------------------------*
+**&      Module  F4_HBKID  INPUT
+**&---------------------------------------------------------------------*
+**       text
+**----------------------------------------------------------------------*
+*MODULE f4_hbkid INPUT.
+*
+*  DATA : dynpfld_mapping TYPE TABLE OF dselc WITH HEADER LINE,
+*         return_tab      TYPE TABLE OF ddshretval WITH HEADER LINE,
+*         field_tab       TYPE TABLE OF dfies.
+*
+** this block is new added - explicit type banaya, kyunki AVAIL_LIMIT
+** column add karna hai jo original SELECT se nahi aata
+*  TYPES: BEGIN OF ty_hbkid_f4,
+*           bukrs       TYPE zlc_bank_rate_h-bukrs,
+*           hbkid       TYPE zlc_bank_rate_h-hbkid,
+*           bankl       TYPE t012-bankl,
+*           banka       TYPE bnka-banka,
+*           avail_limit TYPE char20,     "this line is changed - pehle CURR (lcrealamt) tha; is structure mein currency-reference field nahi hai, isliye F4IF_INT_TABLE_VALUE_REQUEST ke andar ASSIGN_LENGTH_0 dump aata tha. Plain CHAR se wo resolution skip
+*         END OF ty_hbkid_f4.
+*
+*  DATA: lit_hbkid     TYPE TABLE OF ty_hbkid_f4,
+*        lv_lamnt_char TYPE zicg_ta_bank_lt-lamnt,
+*        lv_limit_amt  TYPE zicg_ta_mmlcappl-lcrealamt,
+*        lv_util_amt   TYPE zicg_ta_mmlcappl-lcrealamt,
+*              lv_avail_num  TYPE zicg_ta_mmlcappl-lcrealamt.   "this line is new added - numeric calculi
+*
+*  REFRESH : field_tab[],
+*            return_tab[],
+*            dynpfld_mapping[].
+*
+*  SELECT DISTINCT a~bukrs,
+*         a~hbkid,
+*         b~bankl,
+*         c~banka
+*
+*         FROM zlc_bank_rate_h AS a
+*         INNER JOIN t012 AS b
+*          ON b~mandt = @sy-mandt
+*         AND b~bukrs = a~bukrs
+*         AND b~hbkid = a~hbkid
+*         INNER JOIN bnka AS c
+*          ON c~mandt = @sy-mandt
+*         AND c~bankl = b~bankl
+*
+*         CLIENT SPECIFIED
+*         INTO CORRESPONDING FIELDS OF TABLE @lit_hbkid
+*         WHERE a~mandt = @sy-mandt
+*           AND a~bukrs = @zicg_ta_mmlcappl-bukrs
+*           AND a~datab <= @sy-datum
+*           AND a~datbi >= @sy-datum.
+*
+*  CHECK lit_hbkid[] IS NOT INITIAL.
+*
+** this block is new added - har bank ke liye live Available Limit
+** calculate karo (F4 list mein dikhane ke liye) - same logic jo
+** GET_LC_REMAINING_BALANCE mein hai: LAMNT (CHAR) safe-convert,
+** aur sirf latest VERSB per LC count, current LC exclude
+*  LOOP AT lit_hbkid ASSIGNING FIELD-SYMBOL(<fs_hbkid>).
+*    CLEAR: lv_lamnt_char, lv_limit_amt, lv_util_amt, lv_avail_num.
+*
+*    SELECT SINGLE lamnt FROM zicg_ta_bank_lt
+*      INTO lv_lamnt_char
+*      WHERE bukrs        = <fs_hbkid>-bukrs
+*        AND hbkid        = <fs_hbkid>-hbkid
+*        AND vfrom       <= sy-datum
+*        AND valid_to_dat >= sy-datum.
+*
+*    CONDENSE lv_lamnt_char.
+*    IF lv_lamnt_char CO '0123456789.,- '.
+*      TRY.
+*          lv_limit_amt = lv_lamnt_char.
+*        CATCH cx_sy_conversion_no_number.
+*          CLEAR lv_limit_amt.
+*      ENDTRY.
+*    ENDIF.
+*
+** this block is changed - constants use kiye hardcoded '02','03','99'
+** ki jagah; @ lagane par SELECT strict mode mein chala jata hai, isliye
+** har ABAP variable ko @ lagana zaroori hai
+*    SELECT SUM( x~utilamnt ) FROM zicg_ta_mmlcappl AS x
+*      INTO @lv_util_amt
+*      WHERE x~bukrs     = @<fs_hbkid>-bukrs
+*        AND x~hbkid     = @<fs_hbkid>-hbkid
+*        AND x~status    = 'X'
+*        AND x~lc_status IN ( @c_pend_apli, @c_applied, @c_live )
+*        AND x~lcintnum <> @zicg_ta_mmlcappl-lcintnum
+*        AND x~versb     = ( SELECT MAX( versb )
+*                               FROM zicg_ta_mmlcappl
+*                               WHERE lcintnum = x~lcintnum
+*                                 AND bukrs    = x~bukrs
+*                                 AND gjahr    = x~gjahr ).
+*    IF sy-subrc <> 0.
+*      CLEAR lv_util_amt.
+*    ENDIF.
+*
+*    lv_avail_num = lv_limit_amt - lv_util_amt.        "this line is changed - numeric me calculate, CHAR me nahi
+*
+**   this block is new added - agar bank ka limit master maintain hi
+**   nahi hai (LAMNT 0/blank), to utilisation minus karke negative
+**   dikhana galat picture deta hai - zero rakho
+*    IF lv_limit_amt IS INITIAL.
+*      CLEAR lv_avail_num.
+*    ENDIF.
+*
+*    WRITE lv_avail_num TO <fs_hbkid>-avail_limit CURRENCY 'INR'.   "this line is new added - formatted text F4 ko
+*    CONDENSE <fs_hbkid>-avail_limit.                               "this line is new added
+*  ENDLOOP.
+*
+*  CHECK lit_hbkid[] IS NOT INITIAL.
+*
+*  REFRESH DYNPFLD_MAPPING.
+*  DYNPFLD_MAPPING-FLDNAME   = 'F0002'.
+*  DYNPFLD_MAPPING-DYFLDNAME =  'ZICG_TA_MMLCAPPL-HBKID'. "fnam.
+*  APPEND DYNPFLD_MAPPING.
+*  CLEAR DYNPFLD_MAPPING.
+*
+*  DYNPFLD_MAPPING-FLDNAME   = 'F0004'.
+*  DYNPFLD_MAPPING-DYFLDNAME =  'BNKA-BANKA'..
+*  APPEND DYNPFLD_MAPPING.
+*  CLEAR DYNPFLD_MAPPING.
+*
+*
+*
+*  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+*    EXPORTING
+*      RETFIELD        = 'HBKID'
+*      DYNPPROG        = SY-REPID
+*      DYNPNR          = SY-DYNNR
+*      DYNPROFIELD     = 'ZICG_TA_MMLCAPPL-HBKID'
+*      VALUE_ORG       = 'S'
+*    TABLES
+*      VALUE_TAB       = LIT_HBKID
+*      FIELD_TAB       = FIELD_TAB[]
+*      RETURN_TAB      = RETURN_TAB[]
+*      DYNPFLD_MAPPING = DYNPFLD_MAPPING
+*    EXCEPTIONS
+*      PARAMETER_ERROR = 1
+*      NO_VALUES_FOUND = 2
+*      OTHERS          = 3.
+*  IF SY-SUBRC <> 0.
+*  ENDIF.
+*
+*ENDMODULE.

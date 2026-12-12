@@ -1,0 +1,1982 @@
+*&---------------------------------------------------------------------*
+*& Include  ZLC_BOE_MAIL_INC                    "this include is new - CR-4
+*&
+*& Saari BoE mails ki EK common body. Dono programs isko include karte:
+*&   ZICG_PRG_APLC_005 : Submit / Resubmit (checker ko)
+*&   ZLC_BOE_APPROVAL  : Pending Approval / Approved - Pending Posting /
+*&                       Rejected / Posted
+*& Sab kuch DB se padhta hai (request key se), isliye har mail mein same
+*& sections aur same numbers aate hain:
+*&   1. Intro (caller deta hai - har event ka alag)
+*&   2. Request details (BoE No./Date, Due Date, Site, Vendor, LC,
+*&      Submitted By, Amount, Reject Reason / Posted Document)
+*&   3. Invoices in this BoE (Material / Interest DN)
+*&   4. Calculation of Bill of Exchange (GST BSET se, TDS WITH_ITEM se)
+*&   5. Amount in words
+*&   6. Approval trail (ZLC_BOE_REL_HIST)
+*&   7. Footer
+*& Saare FORM naam ZBM_ se shuru - dono programs ke kisi FORM se nahi
+*& takrate. Mail ka subject caller banata hai.
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_BUILD_BODY
+*& p_intro : HTML allowed (jaise reject mail ki red line)
+*&---------------------------------------------------------------------*
+FORM zbm_build_body USING    p_bukrs    TYPE clike
+                             p_lcintnum TYPE clike
+                             p_reqno    TYPE clike
+                             p_intro    TYPE clike
+                    CHANGING ct_body    TYPE soli_tab.
+
+  TYPES: BEGIN OF lty_doc,
+           bukrs TYPE bkpf-bukrs,
+           belnr TYPE bkpf-belnr,
+           gjahr TYPE bkpf-gjahr,
+         END OF lty_doc.
+
+  DATA: ls_req     TYPE zlc_boe_req,
+        ls_lc      TYPE zicg_ta_mmlcappl,
+        lv_versb   TYPE zicg_ta_mmlcappl-versb,
+        lt_itm     TYPE TABLE OF zlc_boe_req_itm,
+        ls_itm     TYPE zlc_boe_req_itm,
+        lt_hist    TYPE TABLE OF zlc_boe_rel_hist,
+        ls_hist    TYPE zlc_boe_rel_hist,
+        lt_lcpo    TYPE TABLE OF zicg_ta_lcap_trn-ebeln,
+        lt_mat     TYPE TABLE OF lty_doc,
+        lt_int     TYPE TABLE OF lty_doc,
+        ls_doc     TYPE lty_doc,
+        lv_waers   TYPE waers,
+        lv_name1   TYPE lfa1-name1,
+        lv_site    TYPE t001w-name1,
+        lv_xblnr   TYPE bkpf-xblnr,
+        lv_bldat   TYPE bkpf-bldat,
+        lv_bedat   TYPE ekko-bedat,
+        lv_docyr   TYPE bkpf-gjahr,
+        lv_s       TYPE string,
+        lv_val     TYPE string,
+        lv_type    TYPE string,
+        lv_user    TYPE string,
+        lv_lvl     TYPE string,
+        lv_act     TYPE string,
+        lv_us      TYPE string,
+        lv_words   TYPE string,
+        lv_dt      TYPE char10,
+        lv_dt2     TYPE char10,
+        lv_tm      TYPE char8,
+        lv_amt     TYPE char20,
+        lv_amt2    TYPE char20,
+        lv_pct     TYPE char10,
+        lv_days    TYPE i,
+        lv_no      TYPE i,
+*       calculation (same logic as CR-2)
+        lv_tax     TYPE bsik-wrbtr,
+        lv_tds     TYPE bsik-wrbtr,
+        lv_base    TYPE bsik-wrbtr,
+        lv_itm_tot TYPE bsik-wrbtr,
+        lv_mat_net TYPE bsik-wrbtr,
+        lv_int_net TYPE bsik-wrbtr,
+        lv_mat_tax TYPE bsik-wrbtr,
+        lv_int_tax TYPE bsik-wrbtr,
+        lv_mat_tds TYPE bsik-wrbtr,
+        lv_int_tds TYPE bsik-wrbtr,
+        lv_mat_bas TYPE bsik-wrbtr,
+        lv_int_bas TYPE bsik-wrbtr,
+        lv_mat     TYPE bsik-wrbtr,
+        lv_gst     TYPE bsik-wrbtr,
+        lv_totmat  TYPE bsik-wrbtr,
+        lv_subtot  TYPE bsik-wrbtr,
+        lv_int     TYPE bsik-wrbtr,
+        lv_intgst  TYPE bsik-wrbtr,
+        lv_inttds  TYPE bsik-wrbtr,
+        lv_totint  TYPE bsik-wrbtr,
+        lv_boe     TYPE bsik-wrbtr,
+        lv_intexp  TYPE bsik-wrbtr,
+        lv_gstpct  TYPE p DECIMALS 2,
+        lv_tdspct  TYPE p DECIMALS 2,
+        lv_igstpct TYPE p DECIMALS 2,
+        lv_itdspct TYPE p DECIMALS 2,
+        lv_irate   TYPE p DECIMALS 2.
+
+  FREE ct_body.
+
+* ================= data =================
+  SELECT SINGLE * FROM zlc_boe_req INTO ls_req
+    WHERE bukrs    = p_bukrs
+      AND lcintnum = p_lcintnum
+      AND reqno    = p_reqno.
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  lv_waers = ls_req-waers.
+  IF lv_waers IS INITIAL.
+    lv_waers = 'INR'.
+  ENDIF.
+
+* LC - latest version (reject cycles se kai VERSB hote hain)
+  SELECT MAX( versb ) FROM zicg_ta_mmlcappl INTO lv_versb
+    WHERE bukrs    = ls_req-bukrs
+      AND lcintnum = ls_req-lcintnum.
+  SELECT SINGLE * FROM zicg_ta_mmlcappl INTO ls_lc
+    WHERE bukrs    = ls_req-bukrs
+      AND lcintnum = ls_req-lcintnum
+      AND versb    = lv_versb.
+
+  SELECT SINGLE name1 FROM lfa1 INTO lv_name1
+    WHERE lifnr = ls_req-lifnr.
+  SELECT SINGLE name1 FROM t001w INTO lv_site
+    WHERE werks = ls_req-werks.
+
+  SELECT * FROM zlc_boe_req_itm INTO TABLE lt_itm
+    WHERE bukrs    = ls_req-bukrs
+      AND lcintnum = ls_req-lcintnum
+      AND reqno    = ls_req-reqno
+    ORDER BY PRIMARY KEY.
+
+* LC ke PO = Material; baaki (service PO, matkl Z000049) = Interest DN
+* - wahi rule jo screen 200 (FETCH_POPUP_INVOICES) use karti hai
+  SELECT ebeln FROM zicg_ta_lcap_trn INTO TABLE lt_lcpo
+    WHERE bukrs    = ls_req-bukrs
+      AND lcintnum = ls_req-lcintnum.
+
+* approval trail abhi band hai (section 6) - history read bhi comment
+*  SELECT * FROM zlc_boe_rel_hist INTO TABLE lt_hist
+*    WHERE bukrs    = ls_req-bukrs
+*      AND lcintnum = ls_req-lcintnum
+*      AND reqno    = ls_req-reqno
+*    ORDER BY seqno.
+
+* ================= 1. intro =================
+  PERFORM zbm_add USING '<HTML><BODY style="font-family:Arial;font-size:13px;">' CHANGING ct_body.
+  PERFORM zbm_add USING '<p>Dear Sir/ Madam,</p>' CHANGING ct_body.
+  lv_s = |<p>{ p_intro }</p>|.
+  PERFORM zbm_add USING lv_s CHANGING ct_body.
+
+* ================= 2. request details =================
+  PERFORM zbm_add USING '<p><b>Request Details</b></p>' CHANGING ct_body.
+  PERFORM zbm_add USING '<TABLE cellpadding="4" cellspacing="0" border="0">' CHANGING ct_body.
+
+  lv_val = |<b>{ condense( |{ ls_req-reqno ALPHA = OUT }| ) }</b>|.
+  PERFORM zbm_row USING 'BoE Request No.' lv_val CHANGING ct_body.
+
+  CLEAR: lv_val, lv_dt.
+  IF ls_req-boedt IS NOT INITIAL.
+    WRITE ls_req-boedt TO lv_dt.
+  ENDIF.
+  IF ls_req-boeno IS NOT INITIAL OR lv_dt IS NOT INITIAL.
+    lv_val = |{ ls_req-boeno } / { lv_dt }|.
+  ENDIF.
+  PERFORM zbm_row USING 'BoE No. / BoE Date' lv_val CHANGING ct_body.
+
+  CLEAR lv_val.
+  IF ls_req-zfbdt IS NOT INITIAL.
+    WRITE ls_req-zfbdt TO lv_dt.
+    lv_days = ls_lc-zzusnc_days.
+    lv_us   = ls_lc-usance_drafts.
+    CONDENSE lv_us.
+    IF lv_us IS INITIAL AND lv_days > 0.
+      lv_us = |{ lv_days } days|.
+    ELSEIF lv_days > 0.
+      lv_us = |{ lv_us }, { lv_days } days|.
+    ENDIF.
+    lv_val = |<b>{ lv_dt }</b>|.
+    IF lv_us IS NOT INITIAL.
+      lv_val = |{ lv_val } ({ lv_us })|.
+    ENDIF.
+  ENDIF.
+  PERFORM zbm_row USING 'Due Date' lv_val CHANGING ct_body.
+
+  lv_val = |{ lv_site } ({ ls_req-werks })|.
+  PERFORM zbm_row USING 'Site / Plant' lv_val CHANGING ct_body.
+
+  lv_val = |{ condense( |{ ls_req-lifnr ALPHA = OUT }| ) } - { lv_name1 }|.
+  PERFORM zbm_row USING 'Vendor' lv_val CHANGING ct_body.
+
+  lv_val = |{ ls_req-lcintnum } / { ls_lc-lcdocno }|.
+  IF ls_lc-lcdocdt IS NOT INITIAL.
+    WRITE ls_lc-lcdocdt TO lv_dt.
+    lv_val = |{ lv_val } (LC Date { lv_dt })|.
+  ENDIF.
+  PERFORM zbm_row USING 'Internal / External LC No.' lv_val CHANGING ct_body.
+
+  PERFORM zbm_user_name USING ls_req-ernam CHANGING lv_user.
+  WRITE ls_req-erdat TO lv_dt.
+  lv_val = |{ lv_user } / { lv_dt }|.
+  PERFORM zbm_row USING 'Submitted By / On' lv_val CHANGING ct_body.
+
+*  WRITE ls_req-totamt TO lv_amt CURRENCY lv_waers.   "this line is changed - 30.11.2026
+  IF ls_req-boe_acc IS NOT INITIAL.
+    WRITE ls_req-boe_acc TO lv_amt CURRENCY lv_waers.
+  ELSE.
+    WRITE ls_req-totamt TO lv_amt CURRENCY lv_waers.
+  ENDIF.
+  CONDENSE lv_amt.
+  lv_val = |<b>{ lv_amt } { lv_waers }</b>|.
+  PERFORM zbm_row USING 'BoE Amount' lv_val CHANGING ct_body.
+
+  IF ls_req-status = '04' AND ls_req-rej_reason IS NOT INITIAL.
+    lv_val = |<font color="red"><b>{ ls_req-rej_reason }</b></font>|.
+    PERFORM zbm_row USING 'Reject Reason' lv_val CHANGING ct_body.
+  ENDIF.
+
+  IF ls_req-boe_doc IS NOT INITIAL.
+    CLEAR lv_docyr.
+    SELECT gjahr UP TO 1 ROWS FROM bkpf INTO lv_docyr
+      WHERE bukrs = ls_req-bukrs
+        AND belnr = ls_req-boe_doc
+      ORDER BY gjahr DESCENDING.
+    ENDSELECT.
+    lv_val = |<b>{ ls_req-boe_doc } / { lv_docyr }</b>|.
+    PERFORM zbm_row USING 'Posted BoE Document' lv_val CHANGING ct_body.
+  ENDIF.
+
+  PERFORM zbm_add USING '</TABLE><BR>' CHANGING ct_body.
+
+* ================= 3. invoices =================
+  IF lt_itm IS NOT INITIAL.
+    PERFORM zbm_add USING '<p><b>Invoices in this BoE</b></p>' CHANGING ct_body.
+    PERFORM zbm_add USING '<TABLE cellpadding="5" cellspacing="0" border="1" style="border-collapse:collapse;">' CHANGING ct_body.
+    PERFORM zbm_add USING '<TR><TH align="left">SAP Doc No.</TH><TH align="left">Vendor Inv. No</TH><TH align="left">Inv. Date</TH>' CHANGING ct_body.
+    PERFORM zbm_add USING '<TH align="left">PO No.</TH><TH align="left">PO Date</TH><TH align="left">Type</TH><TH align="right">BoE Amount</TH></TR>' CHANGING ct_body.
+
+    LOOP AT lt_itm INTO ls_itm.
+      CLEAR: lv_xblnr, lv_bldat, lv_bedat, lv_dt, lv_dt2.
+      SELECT SINGLE xblnr bldat FROM bkpf INTO (lv_xblnr, lv_bldat)
+        WHERE bukrs = ls_itm-bukrs
+          AND belnr = ls_itm-belnr
+          AND gjahr = ls_itm-gjahr.
+      IF ls_itm-ebeln IS NOT INITIAL.
+        SELECT SINGLE bedat FROM ekko INTO lv_bedat
+          WHERE ebeln = ls_itm-ebeln.
+      ENDIF.
+      IF lv_bldat IS NOT INITIAL.
+        WRITE lv_bldat TO lv_dt.
+      ENDIF.
+      IF lv_bedat IS NOT INITIAL.
+        WRITE lv_bedat TO lv_dt2.
+      ENDIF.
+
+      ls_doc-bukrs = ls_itm-bukrs.
+      ls_doc-belnr = ls_itm-belnr.
+      ls_doc-gjahr = ls_itm-gjahr.
+      READ TABLE lt_lcpo WITH KEY table_line = ls_itm-ebeln TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        lv_type    = 'Material'.
+        lv_mat_net = lv_mat_net + ls_itm-boe_amt.
+        COLLECT ls_doc INTO lt_mat.
+      ELSE.
+        lv_type    = 'Interest DN'.
+        lv_int_net = lv_int_net + ls_itm-boe_amt.
+        COLLECT ls_doc INTO lt_int.
+      ENDIF.
+      lv_itm_tot = lv_itm_tot + ls_itm-boe_amt.
+
+      WRITE ls_itm-boe_amt TO lv_amt CURRENCY lv_waers.
+      CONDENSE lv_amt.
+      lv_s = |<TR><TD>{ ls_itm-belnr }</TD><TD>{ lv_xblnr }</TD><TD>{ lv_dt }</TD>|.
+      PERFORM zbm_add USING lv_s CHANGING ct_body.
+      lv_s = |<TD>{ ls_itm-ebeln }</TD><TD>{ lv_dt2 }</TD><TD>{ lv_type }</TD><TD align="right">{ lv_amt }</TD></TR>|.
+      PERFORM zbm_add USING lv_s CHANGING ct_body.
+    ENDLOOP.
+
+    WRITE lv_itm_tot TO lv_amt CURRENCY lv_waers.
+    CONDENSE lv_amt.
+*    lv_s = |<TR><TD colspan="6" align="right"><b>Total</b></TD><TD align="right"><b>{ lv_amt }</b></TD></TR>|.   "this line is changed - 07.12.2026
+    lv_s = |<TR><TD colspan="6" align="right"><b>Total of Invoices</b></TD><TD align="right"><b>{ lv_amt }</b></TD></TR>|.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+*   this block is new added - 07.12.2026: bina Debit Note - interest kisi invoice mein nahi
+    IF lv_int_net IS INITIAL AND ls_req-int_amt IS NOT INITIAL.
+      IF ls_req-dn_stat = 'L'.
+        lv_s = |<TR><TD colspan="7"><i>Interest is not in the invoices above. Debit Note { ls_req-dn_belnr } was linked later.</i></TD></TR>|.
+      ELSE.
+        lv_s = '<TR><TD colspan="7"><i>Interest is not in the invoices above - Debit Note pending.</i></TD></TR>'.
+      ENDIF.
+      PERFORM zbm_add USING lv_s CHANGING ct_body.
+    ENDIF.
+    PERFORM zbm_add USING '</TABLE><BR>' CHANGING ct_body.
+  ENDIF.
+
+* ================= 4. calculation =================
+* Har document ka asli tax (BSET) aur TDS (WITH_ITEM):
+*   gross = net (BoE amount) + TDS,  basic = gross - tax
+  LOOP AT lt_mat INTO ls_doc.
+    PERFORM zbm_doc_tax_tds USING ls_doc-bukrs ls_doc-belnr ls_doc-gjahr
+                            CHANGING lv_tax lv_tds lv_base.
+    lv_mat_tax = lv_mat_tax + lv_tax.
+    lv_mat_tds = lv_mat_tds + lv_tds.
+    lv_mat_bas = lv_mat_bas + lv_base.
+  ENDLOOP.
+  LOOP AT lt_int INTO ls_doc.
+    PERFORM zbm_doc_tax_tds USING ls_doc-bukrs ls_doc-belnr ls_doc-gjahr
+                            CHANGING lv_tax lv_tds lv_base.
+    lv_int_tax = lv_int_tax + lv_tax.
+    lv_int_tds = lv_int_tds + lv_tds.
+    lv_int_bas = lv_int_bas + lv_base.
+  ENDLOOP.
+
+  IF lv_mat_net IS NOT INITIAL.
+    lv_gst    = lv_mat_tax.
+    lv_mat    = lv_mat_net + lv_mat_tds - lv_mat_tax.
+    lv_totmat = lv_mat + lv_gst.
+    lv_subtot = lv_totmat - lv_mat_tds.
+    IF lv_mat <> 0.
+      lv_gstpct = lv_gst * 100 / lv_mat.
+    ENDIF.
+    IF lv_mat_bas <> 0.
+      lv_tdspct = lv_mat_tds * 100 / lv_mat_bas.
+    ENDIF.
+  ENDIF.
+
+  IF lv_int_net IS NOT INITIAL.
+    lv_intgst = lv_int_tax.
+    lv_int    = lv_int_net + lv_int_tds - lv_int_tax.
+    lv_inttds = lv_int_tds.
+    IF lv_int <> 0.
+      lv_igstpct = lv_intgst * 100 / lv_int.
+    ENDIF.
+    IF lv_int_bas <> 0.
+      lv_itdspct = lv_inttds * 100 / lv_int_bas.
+    ENDIF.
+  ENDIF.
+  lv_totint = lv_int + lv_intgst - lv_inttds.
+  lv_boe    = lv_subtot + lv_totint.
+
+* LC terms ke hisaab se interest - sirf warning ke liye
+  lv_irate  = ls_lc-add_interest.
+  lv_days   = ls_lc-interest_day.
+  lv_intexp = lv_subtot * lv_irate * lv_days / 36500.
+
+* this block is new added - 30.11.2026: maker ki saved Calculation of BoE
+* (popup, ZLC_BOE_REQ calc fields) ho to mail mein wahi - Office Note jaisa
+  DATA lv_saved TYPE c.
+  IF ls_req-boe_calc IS NOT INITIAL OR ls_req-inv_amt IS NOT INITIAL.
+    lv_saved   = 'X'.
+    lv_totmat  = ls_req-inv_amt.
+    lv_mat     = lv_totmat - lv_gst.
+    lv_mat_tds = ls_req-tds_amt.
+    lv_subtot  = ls_req-inv_amt - ls_req-tds_amt.
+    lv_int     = ls_req-int_amt.
+    lv_intgst  = ls_req-int_gst.
+    lv_inttds  = ls_req-int_tds.
+    lv_totint  = lv_int + lv_intgst - lv_inttds.
+    IF ls_req-boe_acc IS NOT INITIAL.
+      lv_boe = ls_req-boe_acc.
+    ELSE.
+      lv_boe = lv_subtot + lv_totint - ls_req-excess_amt.
+    ENDIF.
+    lv_irate = ls_req-int_rate.
+    lv_days  = ls_req-int_days.
+    CLEAR: lv_gstpct, lv_igstpct, lv_itdspct.
+    IF lv_mat <> 0.
+      lv_gstpct = lv_gst * 100 / lv_mat.
+    ENDIF.
+    IF lv_int <> 0.
+      lv_igstpct = lv_intgst * 100 / lv_int.
+      lv_itdspct = lv_inttds * 100 / lv_int.
+    ENDIF.
+  ENDIF.
+
+  PERFORM zbm_add USING '<p><b>Calculation of Bill of Exchange</b></p>' CHANGING ct_body.
+  PERFORM zbm_add USING '<TABLE cellpadding="6" cellspacing="0" border="1" style="border-collapse:collapse;">' CHANGING ct_body.
+  lv_s = |<TR><TH align="left" width="380">Particulars</TH><TH align="right" width="150">Amount ({ lv_waers })</TH></TR>|.
+  PERFORM zbm_add USING lv_s CHANGING ct_body.
+
+  PERFORM zbm_calc_row USING 'Amount of Material' lv_mat lv_waers ' ' CHANGING ct_body.
+  lv_pct = lv_gstpct. CONDENSE lv_pct.
+  lv_s = |Add: GST @ { lv_pct }%|.
+  PERFORM zbm_calc_row USING lv_s lv_gst lv_waers ' ' CHANGING ct_body.
+  PERFORM zbm_calc_row USING 'Total Amount of Material' lv_totmat lv_waers 'X' CHANGING ct_body.
+  lv_pct = lv_tdspct. CONDENSE lv_pct.
+  lv_s = |Less: TDS @ { lv_pct }%|.
+  PERFORM zbm_calc_row USING lv_s lv_mat_tds lv_waers ' ' CHANGING ct_body.
+  PERFORM zbm_calc_row USING 'Sub Total' lv_subtot lv_waers 'X' CHANGING ct_body.
+
+*  IF lv_saved = 'X' AND lv_int <> 0.            "this block is new added - 30.11.2026   "this line is changed - 07.12.2026
+*    lv_pct = lv_irate. CONDENSE lv_pct.
+*    lv_s = |Add: Interest @ { lv_pct }% p.a. for { lv_days } days|.
+* this block is changed - 07.12.2026: label batata hai interest kahan se aaya (DN / manual)
+  IF lv_saved = 'X' AND lv_int <> 0 AND lv_int_net IS NOT INITIAL.
+    lv_s = 'Add: Interest as per Debit Note'.
+  ELSEIF lv_saved = 'X' AND lv_int <> 0.
+    lv_pct = lv_irate. CONDENSE lv_pct.
+    lv_s = |Add: Interest @ { lv_pct }% p.a. for { lv_days } days (entered in BoE, no Debit Note)|.
+  ELSEIF lv_int_net IS NOT INITIAL.             "this line is changed - 30.11.2026
+    lv_pct = lv_irate. CONDENSE lv_pct.
+    lv_s = |Add: Interest (Debit Note) - LC terms { lv_pct }% p.a. for { lv_days } days|.
+  ELSE.
+    lv_s = 'Add: Interest (no Debit Note in this BoE)'.
+  ENDIF.
+  PERFORM zbm_calc_row USING lv_s lv_int lv_waers ' ' CHANGING ct_body.
+  lv_pct = lv_igstpct. CONDENSE lv_pct.
+  lv_s = |Add: GST @ { lv_pct }% on Interest|.
+  PERFORM zbm_calc_row USING lv_s lv_intgst lv_waers ' ' CHANGING ct_body.
+  lv_pct = lv_itdspct. CONDENSE lv_pct.
+  lv_s = |Less: TDS @ { lv_pct }% on Interest|.
+  PERFORM zbm_calc_row USING lv_s lv_inttds lv_waers ' ' CHANGING ct_body.
+*  PERFORM zbm_calc_row USING 'Total of Debit Note' lv_totint lv_waers 'X' CHANGING ct_body.   "this line is changed - 07.12.2026
+* this block is new added - 07.12.2026: bina DN 'Total of Debit Note' confusing tha
+  IF lv_int_net IS NOT INITIAL.
+    lv_s = 'Total of Debit Note'.
+  ELSEIF ls_req-dn_stat = 'L'.
+    lv_s = 'Total Interest (Debit Note linked later)'.
+  ELSE.
+    lv_s = 'Total Interest (Debit Note pending)'.
+  ENDIF.
+  PERFORM zbm_calc_row USING lv_s lv_totint lv_waers 'X' CHANGING ct_body.
+* this block is new added - 30.11.2026: excess material line
+  IF lv_saved = 'X' AND ls_req-excess_amt <> 0.
+    lv_intexp = ls_req-excess_amt.
+    PERFORM zbm_calc_row USING 'Less: Excess Material' lv_intexp lv_waers ' ' CHANGING ct_body.
+  ENDIF.
+* this block is new added - 07.12.2026: accepted <> calculated ho to dono + difference
+  IF lv_saved = 'X' AND ls_req-boe_acc IS NOT INITIAL AND ls_req-boe_calc IS NOT INITIAL
+     AND ls_req-boe_acc <> ls_req-boe_calc.
+    lv_intexp = ls_req-boe_calc.
+    PERFORM zbm_calc_row USING 'Calculated BOE' lv_intexp lv_waers 'X' CHANGING ct_body.
+    lv_intexp = ls_req-boe_acc - ls_req-boe_calc.
+    PERFORM zbm_calc_row USING 'Difference (Accepted - Calculated)' lv_intexp lv_waers ' ' CHANGING ct_body.
+  ENDIF.
+*  PERFORM zbm_calc_row USING 'Amount of BOE' lv_boe lv_waers 'X' CHANGING ct_body.   "this line is changed - 07.12.2026
+  IF lv_saved = 'X' AND ls_req-boe_acc IS NOT INITIAL.      "this block is new added - 07.12.2026
+    PERFORM zbm_calc_row USING 'Amount of BOE (Accepted)' lv_boe lv_waers 'X' CHANGING ct_body.
+  ELSE.
+    PERFORM zbm_calc_row USING 'Amount of BOE' lv_boe lv_waers 'X' CHANGING ct_body.
+  ENDIF.
+  PERFORM zbm_add USING '</TABLE>' CHANGING ct_body.
+* this block is new added - 30.11.2026: calc remarks
+  IF lv_saved = 'X' AND ls_req-calc_remark IS NOT INITIAL.
+    lv_s = |<p>Remarks: { ls_req-calc_remark }</p>|.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+  ENDIF.
+* this block is new added - 06.12.2026 D18: BoE bina Debit Note
+  IF ls_req-dn_stat = 'P'.
+    IF ls_req-dn_waive_by IS NOT INITIAL.
+      PERFORM zbm_user_name USING ls_req-dn_waive_by CHANGING lv_user.
+      WRITE ls_req-dn_waive_on TO lv_dt.
+      lv_s = |<p><font color="red"><b>Debit Note: Pending</b> - interest entered manually. | &&
+             |Approved without Debit Note by { lv_user } on { lv_dt }. Reason: { ls_req-dn_waive_rsn }</font></p>|.
+    ELSE.
+      lv_s = |<p><font color="red"><b>Debit Note: Pending</b> - interest entered manually. | &&
+             |The checker must approve this BoE without a Debit Note.</font></p>|.
+    ENDIF.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+  ELSEIF ls_req-dn_stat = 'L'.
+    lv_s = |<p>Debit Note { ls_req-dn_belnr } was linked to this BoE later (document { ls_req-dn_doc }).</p>|.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+  ENDIF.
+
+*  IF lv_int_net IS NOT INITIAL AND abs( lv_int - lv_intexp ) > 1.   "this line is changed - 30.11.2026
+  IF lv_saved IS INITIAL AND lv_int_net IS NOT INITIAL AND abs( lv_int - lv_intexp ) > 1.
+    WRITE lv_intexp TO lv_amt  CURRENCY lv_waers. CONDENSE lv_amt.
+    WRITE lv_int    TO lv_amt2 CURRENCY lv_waers. CONDENSE lv_amt2.
+    lv_s = |<p><font color="red">Note: Interest as per LC terms would be { lv_amt }; Debit Note amount is { lv_amt2 }.</font></p>|.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+  ENDIF.
+*  IF abs( lv_boe - ls_req-totamt ) > 1.   "this line is changed - 30.11.2026
+  IF lv_saved IS INITIAL AND abs( lv_boe - ls_req-totamt ) > 1.
+    WRITE ls_req-totamt TO lv_amt CURRENCY lv_waers. CONDENSE lv_amt.
+    lv_s = |<p><font color="red">Note: Calculated amount differs from the BoE request amount { lv_amt }. Please check the invoices.</font></p>|.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+  ENDIF.
+
+* ================= 5. amount in words =================
+  IF lv_waers = 'INR'.
+*    PERFORM zbm_amount_words USING ls_req-totamt CHANGING lv_words.   "this line is changed - 30.11.2026
+    IF lv_saved = 'X'.
+      PERFORM zbm_amount_words USING lv_boe CHANGING lv_words.
+    ELSE.
+      PERFORM zbm_amount_words USING ls_req-totamt CHANGING lv_words.
+    ENDIF.
+    lv_s = |<p><i>Amount in words: Rupees { lv_words } Only</i></p>|.
+    PERFORM zbm_add USING lv_s CHANGING ct_body.
+  ENDIF.
+
+* ================= 6. approval trail =================
+* this block is commented - approval trail abhi mail mein nahi chahiye
+* (user, 16.10.2026). Baad mein chahiye ho to bas * hata dena.
+*  IF lt_hist IS NOT INITIAL.
+*    PERFORM zbm_add USING '<BR><p><b>Approval Trail</b></p>' CHANGING ct_body.
+*    PERFORM zbm_add USING '<TABLE cellpadding="5" cellspacing="0" border="1" style="border-collapse:collapse;">' CHANGING ct_body.
+*    PERFORM zbm_add USING '<TR><TH>#</TH><TH align="left">Action</TH><TH align="left">By</TH><TH align="left">Level</TH>' CHANGING ct_body.
+*    PERFORM zbm_add USING '<TH align="left">Date / Time</TH><TH align="left">Remarks</TH></TR>' CHANGING ct_body.
+
+*    CLEAR lv_no.
+*    LOOP AT lt_hist INTO ls_hist.
+*      lv_no = lv_no + 1.
+*      CASE ls_hist-action.
+*        WHEN 'SB'. lv_act = 'Submitted'.
+*        WHEN 'RS'. lv_act = 'Resubmitted'.
+*        WHEN 'CH'. lv_act = 'Approved'.
+*        WHEN 'AP'. lv_act = 'Approved'.
+*        WHEN 'RJ'. lv_act = '<font color="red">Rejected</font>'.
+*        WHEN 'PO'. lv_act = 'Posted'.
+*        WHEN OTHERS. lv_act = ls_hist-action.
+*      ENDCASE.
+*      PERFORM zbm_user_name USING ls_hist-act_user CHANGING lv_user.
+*      PERFORM zbm_level_name USING ls_hist-rel_seq ls_hist-action CHANGING lv_lvl.
+*      WRITE ls_hist-act_date TO lv_dt.
+*      WRITE ls_hist-act_time TO lv_tm.
+*      lv_val = ls_hist-remarks.
+*      IF ls_hist-boe_doc IS NOT INITIAL.
+*        lv_val = |{ lv_val } Doc { ls_hist-boe_doc }|.
+*      ENDIF.
+*      CONDENSE lv_val.
+
+*      lv_s = |<TR><TD>{ lv_no }</TD><TD>{ lv_act }</TD><TD>{ lv_user }</TD><TD>{ lv_lvl }</TD>|.
+*      PERFORM zbm_add USING lv_s CHANGING ct_body.
+*      lv_s = |<TD>{ lv_dt } { lv_tm }</TD><TD>{ lv_val }</TD></TR>|.
+*      PERFORM zbm_add USING lv_s CHANGING ct_body.
+*    ENDLOOP.
+*    PERFORM zbm_add USING '</TABLE>' CHANGING ct_body.
+*  ENDIF.
+
+* ================= 7. footer =================
+  PERFORM zbm_add USING '<BR><p>Attachments uploaded with the request are enclosed. Please open T-code ZBOE_AP for action.</p>' CHANGING ct_body.
+  PERFORM zbm_add USING '<p>Note: This is a system generated email. Please do not reply.</p>' CHANGING ct_body.
+  PERFORM zbm_add USING '</BODY></HTML>' CHANGING ct_body.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_ADD - ek HTML line body mein (SOLI 255 char ki hai; lambi
+*& line ko space par todta hai, shabd beech se nahi katta)
+*&---------------------------------------------------------------------*
+FORM zbm_add USING    p_text TYPE clike
+             CHANGING ct_body TYPE soli_tab.
+  DATA: lv_s    TYPE string,
+        lv_head TYPE string,
+        lv_pos  TYPE i,
+        ls_line TYPE soli.
+
+  lv_s = p_text.
+  WHILE strlen( lv_s ) > 255.
+    lv_head = substring( val = lv_s len = 255 ).
+    lv_pos  = find( val = lv_head sub = ` ` occ = -1 ).
+    IF lv_pos <= 0.
+      lv_pos = 255.
+    ENDIF.
+    ls_line-line = substring( val = lv_s len = lv_pos ).
+    APPEND ls_line TO ct_body.
+    lv_s = substring( val = lv_s off = lv_pos ).
+  ENDWHILE.
+  ls_line-line = lv_s.
+  APPEND ls_line TO ct_body.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_ROW - Request Details ki ek label : value line
+*&---------------------------------------------------------------------*
+FORM zbm_row USING    p_label TYPE clike
+                      p_value TYPE clike
+             CHANGING ct_body TYPE soli_tab.
+  DATA lv_s TYPE string.
+  CHECK p_value IS NOT INITIAL.
+  lv_s = |<TR><TD width="200"><b>{ p_label }</b></TD><TD width="15">:</TD><TD>{ p_value }</TD></TR>|.
+  PERFORM zbm_add USING lv_s CHANGING ct_body.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_CALC_ROW - calculation table ki ek line
+*&---------------------------------------------------------------------*
+FORM zbm_calc_row USING    p_text  TYPE clike
+                           p_amt   TYPE bsik-wrbtr
+                           p_waers TYPE clike
+                           p_bold  TYPE c
+                  CHANGING ct_body TYPE soli_tab.
+  DATA: lv_amt TYPE char20,
+        lv_s   TYPE string.
+  WRITE p_amt TO lv_amt CURRENCY p_waers.
+  CONDENSE lv_amt.
+  IF p_bold = 'X'.
+    lv_s = |<TR><TD><b>{ p_text }</b></TD><TD align="right"><b>{ lv_amt }</b></TD></TR>|.
+  ELSE.
+    lv_s = |<TR><TD>{ p_text }</TD><TD align="right">{ lv_amt }</TD></TR>|.
+  ENDIF.
+  PERFORM zbm_add USING lv_s CHANGING ct_body.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_DOC_TAX_TDS - ek document ka asli tax aur TDS
+*&   tax  = SUM(BSET-HWSTE debit) - SUM(credit)   (reverse charge = 0)
+*&   TDS  = ABS(SUM(WITH_ITEM-WT_QBSHH))
+*&   base = ABS(SUM(WT_QSSHH)) sirf jahan TDS sach mein kata
+*&---------------------------------------------------------------------*
+FORM zbm_doc_tax_tds USING    p_bukrs TYPE any
+                              p_belnr TYPE any
+                              p_gjahr TYPE any
+                     CHANGING p_tax   TYPE bsik-wrbtr
+                              p_tds   TYPE bsik-wrbtr
+                              p_base  TYPE bsik-wrbtr.
+  DATA: lv_s   TYPE bset-hwste,
+        lv_h   TYPE bset-hwste,
+        lv_wt  TYPE with_item-wt_qbshh,
+        lv_wtb TYPE with_item-wt_qsshh.
+
+  CLEAR: p_tax, p_tds, p_base.
+
+  SELECT SUM( hwste ) FROM bset INTO lv_s
+    WHERE bukrs = p_bukrs AND belnr = p_belnr AND gjahr = p_gjahr
+      AND shkzg = 'S'.
+  SELECT SUM( hwste ) FROM bset INTO lv_h
+    WHERE bukrs = p_bukrs AND belnr = p_belnr AND gjahr = p_gjahr
+      AND shkzg = 'H'.
+  p_tax = lv_s - lv_h.
+
+  SELECT SUM( wt_qbshh ) FROM with_item INTO lv_wt
+    WHERE bukrs = p_bukrs AND belnr = p_belnr AND gjahr = p_gjahr.
+  SELECT SUM( wt_qsshh ) FROM with_item INTO lv_wtb
+    WHERE bukrs = p_bukrs AND belnr = p_belnr AND gjahr = p_gjahr
+      AND wt_qbshh <> 0.
+  p_tds  = abs( lv_wt ).
+  p_base = abs( lv_wtb ).
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_USER_NAME - SAP user ka poora naam (SU01), na mile to ID
+*&---------------------------------------------------------------------*
+FORM zbm_user_name USING    p_uname TYPE clike
+                   CHANGING p_name  TYPE string.
+  DATA lv_text TYPE adrp-name_text.
+  CLEAR: lv_text, p_name.
+  CHECK p_uname IS NOT INITIAL.
+  SELECT SINGLE p~name_text FROM adrp AS p
+    INNER JOIN usr21 AS u ON u~persnumber = p~persnumber
+    INTO lv_text
+    WHERE u~bname = p_uname.
+  IF lv_text IS INITIAL.
+    p_name = p_uname.
+  ELSE.
+    p_name = lv_text.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_LEVEL_NAME - approval level ka naam (ZBOE_REL_LVL-REL_NAME)
+*& Purani history rows mein level nahi hai - Submit/Resubmit = Maker,
+*& baaki '-'.
+*&---------------------------------------------------------------------*
+FORM zbm_level_name USING    p_lvl    TYPE clike
+                             p_action TYPE clike
+                    CHANGING p_name   TYPE string.
+  DATA lv_name TYPE zboe_rel_lvl-rel_name.
+  CLEAR: lv_name, p_name.
+  IF p_lvl IS NOT INITIAL AND p_lvl <> '00'.
+    SELECT SINGLE rel_name FROM zboe_rel_lvl INTO lv_name
+      WHERE rel_seq = p_lvl.
+    p_name = lv_name.
+  ENDIF.
+  IF p_name IS INITIAL.
+    IF p_lvl = '01' OR p_action = 'SB' OR p_action = 'RS'.
+      p_name = 'Maker'.
+    ELSE.
+      p_name = '-'.
+    ENDIF.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_AMOUNT_WORDS - Indian system (Crore/Lakh/Thousand) + Paise
+*& (same logic as PDF_AMOUNT_WORDS in ZICG_PRG_APLC_008_F01)
+*&---------------------------------------------------------------------*
+FORM zbm_amount_words USING    iv_amt   TYPE p
+                      CHANGING cv_words TYPE string.
+  DATA: lv_rup  TYPE p LENGTH 15 DECIMALS 0,
+        lv_rest TYPE p LENGTH 15 DECIMALS 0,
+        lv_cr   TYPE i,
+        lv_lk   TYPE i,
+        lv_th   TYPE i,
+        lv_hu   TYPE i,
+        lv_ps   TYPE i,
+        lv_tmp  TYPE i,
+        lv_w    TYPE string.
+
+  CLEAR cv_words.
+  lv_rup  = trunc( iv_amt ).
+  lv_ps   = ( iv_amt - lv_rup ) * 100.
+
+  lv_cr   = lv_rup DIV 10000000.
+  lv_rest = lv_rup MOD 10000000.
+  lv_lk   = lv_rest DIV 100000.
+  lv_rest = lv_rest MOD 100000.
+  lv_th   = lv_rest DIV 1000.
+  lv_hu   = lv_rest MOD 1000.
+
+  IF lv_cr GT 0.
+    IF lv_cr GE 1000.
+      lv_tmp = lv_cr DIV 1000.
+      PERFORM zbm_words_999 USING lv_tmp CHANGING lv_w.
+      cv_words = |{ lv_w } Thousand|.
+      lv_tmp = lv_cr MOD 1000.
+      PERFORM zbm_words_999 USING lv_tmp CHANGING lv_w.
+      cv_words = |{ cv_words } { lv_w }|.
+    ELSE.
+      PERFORM zbm_words_999 USING lv_cr CHANGING cv_words.
+    ENDIF.
+    cv_words = |{ cv_words } Crore|.
+  ENDIF.
+  IF lv_lk GT 0.
+    PERFORM zbm_words_999 USING lv_lk CHANGING lv_w.
+    cv_words = |{ cv_words } { lv_w } Lakh|.
+  ENDIF.
+  IF lv_th GT 0.
+    PERFORM zbm_words_999 USING lv_th CHANGING lv_w.
+    cv_words = |{ cv_words } { lv_w } Thousand|.
+  ENDIF.
+  IF lv_hu GT 0.
+    PERFORM zbm_words_999 USING lv_hu CHANGING lv_w.
+    cv_words = |{ cv_words } { lv_w }|.
+  ENDIF.
+  IF cv_words IS INITIAL.
+    cv_words = 'Zero'.
+  ENDIF.
+  IF lv_ps GT 0.
+    PERFORM zbm_words_999 USING lv_ps CHANGING lv_w.
+    cv_words = |{ cv_words } and { lv_w } Paise|.
+  ENDIF.
+  CONDENSE cv_words.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBM_WORDS_999 - 1..999 to words
+*&---------------------------------------------------------------------*
+FORM zbm_words_999 USING    iv_n TYPE i
+                   CHANGING cv_w TYPE string.
+  DATA: lt_one TYPE TABLE OF string,
+        lt_ten TYPE TABLE OF string,
+        lv_h   TYPE i,
+        lv_r   TYPE i,
+        lv_idx TYPE i.
+
+  CLEAR cv_w.
+  CHECK iv_n GT 0.
+
+  SPLIT `Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen`
+    AT space INTO TABLE lt_one.
+  SPLIT `X X Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety`
+    AT space INTO TABLE lt_ten.
+
+  lv_h = iv_n DIV 100.
+  lv_r = iv_n MOD 100.
+
+  IF lv_h GT 0.
+    lv_idx = lv_h + 1.
+    cv_w = |{ lt_one[ lv_idx ] } Hundred|.
+  ENDIF.
+
+  IF lv_r GT 0.
+    IF lv_r LT 20.
+      lv_idx = lv_r + 1.
+      cv_w = |{ cv_w } { lt_one[ lv_idx ] }|.
+    ELSE.
+      lv_idx = ( lv_r DIV 10 ) + 1.
+      cv_w = |{ cv_w } { lt_ten[ lv_idx ] }|.
+      IF lv_r MOD 10 GT 0.
+        lv_idx = ( lv_r MOD 10 ) + 1.
+        cv_w = |{ cv_w } { lt_one[ lv_idx ] }|.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+  CONDENSE cv_w.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& BoE release strategy / users / mail - Step 3 (15 Nov)  "this block is new added
+*& LC jaisa: user ka level ZLC_USR_VERT se (SU3 ZZBOE_REL sirf DEV/QAS
+*& test mode), route ZLC_REL_STRG (PROCESS BOE/FLC) + ZBOE_REL_LVL se,
+*& mail sirf ZLC_USR_VERT / ZBOE_SITE_USER / SU01 se - koi fallback nahi.
+*& ZLC_BOE_APPROVAL aur ZICG_PRG_APLC_005 dono yahi FORMs use karte hain.
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_LC_VERTICAL - LC (latest version) ka Vertical
+*&---------------------------------------------------------------------*
+FORM zbr_lc_vertical USING    p_bukrs    TYPE any
+                              p_lcintnum TYPE any
+                     CHANGING p_vert     TYPE any.
+  DATA: lv_bukrs TYPE zicg_ta_mmlcappl-bukrs,
+        lv_lcnum TYPE zicg_ta_mmlcappl-lcintnum,
+        lv_ver   TYPE zicg_ta_mmlcappl-versb,
+        lv_vert  TYPE zicg_ta_mmlcappl-vertical.
+  lv_bukrs = p_bukrs.
+  lv_lcnum = p_lcintnum.
+  SELECT MAX( versb ) FROM zicg_ta_mmlcappl INTO lv_ver
+    WHERE bukrs = lv_bukrs AND lcintnum = lv_lcnum.
+  SELECT SINGLE vertical FROM zicg_ta_mmlcappl INTO lv_vert
+    WHERE bukrs = lv_bukrs AND lcintnum = lv_lcnum AND versb = lv_ver.
+  p_vert = lv_vert.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_TEST_LEVEL - DEV/QAS mein SU3 ZZBOE_REL (test mode), PRD nahi
+*&---------------------------------------------------------------------*
+FORM zbr_test_level CHANGING p_lvl TYPE any.
+  DATA lv_lvl TYPE numc2.
+  CLEAR lv_lvl.
+  IF sy-sysid = 'SMD' OR sy-sysid = 'SMQ'.
+    GET PARAMETER ID 'ZZBOE_REL' FIELD lv_lvl.
+  ENDIF.
+  p_lvl = lv_lvl.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_USER_LEVEL - user ka BoE level + kya site user hai
+*&---------------------------------------------------------------------*
+FORM zbr_user_level CHANGING p_lvl  TYPE any
+                             p_site TYPE any.
+  DATA: lv_lvl TYPE numc2,
+        lv_cnt TYPE i.
+  CLEAR: p_lvl, p_site.
+  PERFORM zbr_test_level CHANGING lv_lvl.
+  IF lv_lvl IS INITIAL.
+    SELECT SINGLE rel_level FROM zlc_usr_vert INTO lv_lvl
+      WHERE uname = sy-uname.
+  ENDIF.
+  SELECT COUNT(*) FROM zboe_site_user INTO lv_cnt
+    WHERE uname = sy-uname.
+  IF lv_cnt > 0.
+    p_site = 'X'.
+  ENDIF.
+  p_lvl = lv_lvl.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_IN_SCOPE - kya user is Company + Vertical ka hai (ZLC_USR_VERT)
+*&---------------------------------------------------------------------*
+FORM zbr_in_scope USING    p_bukrs TYPE any
+                           p_vert  TYPE any
+                  CHANGING p_ok    TYPE any.
+  DATA: lv_b   TYPE zlc_usr_vert-bukrs,
+        lv_v   TYPE zlc_usr_vert-zzvertical,
+        lv_par TYPE numc2,
+        lv_cnt TYPE i.
+  CLEAR p_ok.
+  PERFORM zbr_test_level CHANGING lv_par.
+  IF lv_par IS NOT INITIAL.                   "test mode - sab
+    p_ok = 'X'.
+    RETURN.
+  ENDIF.
+  lv_b = p_bukrs.
+  lv_v = p_vert.
+  SELECT COUNT(*) FROM zlc_usr_vert INTO lv_cnt
+    WHERE uname = sy-uname
+      AND ( bukrs = lv_b OR bukrs = space OR bukrs = 'ALL' )
+      AND ( zzvertical = lv_v OR zzvertical = 'ALL' ).
+  IF lv_cnt > 0.
+    p_ok = 'X'.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_ROUTE - BoE/FLC ka route (Maker ke baad levels, ZSTEP order)
+*& ZLC_REL_STRG (Company+Vertical, blank Company+Vertical, Company+blank
+*& Vertical; FLC na mile to BOE row) se Min..Max checkers, phir 99
+*& (Finance) aur final (Site). Strategy row na ho to saare levels.
+*&---------------------------------------------------------------------*
+FORM zbr_route USING    p_process  TYPE any
+                        p_bukrs    TYPE any
+                        p_lcintnum TYPE any
+               CHANGING pt_route   TYPE STANDARD TABLE.
+  DATA: lv_proc  TYPE zlc_rel_strg-process,
+        lv_bukrs TYPE zlc_rel_strg-bukrs,
+        lv_vert  TYPE zlc_rel_strg-vertical,
+        lv_min   TYPE zlc_rel_strg-min_rel_seq,
+        lv_max   TYPE zlc_rel_strg-max_rel_seq,
+        lv_found TYPE c,
+        lt_lvl   TYPE TABLE OF zboe_rel_lvl,
+        ls_lvl   TYPE zboe_rel_lvl,
+        lv_seq   TYPE numc2.
+
+  REFRESH pt_route.
+  lv_proc  = p_process.
+  lv_bukrs = p_bukrs.
+  PERFORM zbr_lc_vertical USING p_bukrs p_lcintnum CHANGING lv_vert.
+
+  DO 2 TIMES.
+    SELECT SINGLE min_rel_seq max_rel_seq FROM zlc_rel_strg
+      INTO (lv_min, lv_max)
+      WHERE process = lv_proc AND bukrs = lv_bukrs AND vertical = lv_vert.
+    IF sy-subrc <> 0 AND lv_vert IS NOT INITIAL.
+      SELECT SINGLE min_rel_seq max_rel_seq FROM zlc_rel_strg
+        INTO (lv_min, lv_max)
+        WHERE process = lv_proc AND bukrs = space AND vertical = lv_vert.
+    ENDIF.
+    IF sy-subrc <> 0.
+      SELECT SINGLE min_rel_seq max_rel_seq FROM zlc_rel_strg
+        INTO (lv_min, lv_max)
+        WHERE process = lv_proc AND bukrs = lv_bukrs AND vertical = space.
+    ENDIF.
+    IF sy-subrc = 0.
+      lv_found = 'X'.
+      EXIT.
+    ENDIF.
+    IF lv_proc <> 'FLC'.
+      EXIT.
+    ENDIF.
+    lv_proc = 'BOE'.                          "FLC ki row nahi - BOE wali
+  ENDDO.
+
+  SELECT * FROM zboe_rel_lvl INTO TABLE lt_lvl.
+  SORT lt_lvl BY zstep.
+  LOOP AT lt_lvl INTO ls_lvl.
+    CHECK ls_lvl-rel_seq <> '01'.             "Maker route mein nahi
+    IF ls_lvl-is_final <> 'X' AND ls_lvl-rel_seq <> '99' AND lv_found = 'X'.
+      CHECK ls_lvl-rel_seq BETWEEN lv_min AND lv_max.
+    ENDIF.
+    lv_seq = ls_lvl-rel_seq.
+    APPEND lv_seq TO pt_route.
+  ENDLOOP.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_NEXT_LEVEL - route mein agla level (current 01/blank = pehla)
+*&---------------------------------------------------------------------*
+FORM zbr_next_level USING    p_process  TYPE any
+                             p_bukrs    TYPE any
+                             p_lcintnum TYPE any
+                             p_cur      TYPE any
+                    CHANGING p_next     TYPE any.
+  DATA: lt_route TYPE TABLE OF numc2,
+        lt_lvl   TYPE TABLE OF zboe_rel_lvl,
+        ls_lvl   TYPE zboe_rel_lvl,
+        lv_cur   TYPE numc2,
+        lv_next  TYPE numc2,
+        lv_step  TYPE zboe_rel_lvl-zstep,
+        lv_idx   TYPE i.
+
+  CLEAR lv_next.
+  lv_cur = p_cur.
+  PERFORM zbr_route USING p_process p_bukrs p_lcintnum CHANGING lt_route.
+
+  IF lv_cur IS INITIAL OR lv_cur = '01'.
+    READ TABLE lt_route INTO lv_next INDEX 1.
+  ELSE.
+    READ TABLE lt_route WITH KEY table_line = lv_cur TRANSPORTING NO FIELDS.
+    IF sy-subrc = 0.
+      lv_idx = sy-tabix + 1.
+      READ TABLE lt_route INTO lv_next INDEX lv_idx.
+    ELSE.
+*     current level route mein nahi (strategy beech mein badli) - ZSTEP se aage wala
+      SELECT * FROM zboe_rel_lvl INTO TABLE lt_lvl.
+      READ TABLE lt_lvl INTO ls_lvl WITH KEY rel_seq = lv_cur.
+      lv_step = ls_lvl-zstep.
+      LOOP AT lt_route INTO lv_next.
+        READ TABLE lt_lvl INTO ls_lvl WITH KEY rel_seq = lv_next.
+        IF ls_lvl-zstep > lv_step.
+          EXIT.
+        ENDIF.
+        CLEAR lv_next.
+      ENDLOOP.
+    ENDIF.
+  ENDIF.
+  p_next = lv_next.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_LEVEL_MAIL - us level ke users (ZLC_USR_VERT, Vertical/ALL,
+*& Company/blank). Koi na mile to user ko batao (fallback nahi).
+*&---------------------------------------------------------------------*
+FORM zbr_level_mail USING    p_bukrs TYPE any
+                             p_vert  TYPE any
+                             p_lvl   TYPE any
+                             p_cc    TYPE any
+                    CHANGING pt_mail TYPE STANDARD TABLE.
+  DATA: lv_b  TYPE zlc_usr_vert-bukrs,
+        lv_v  TYPE zlc_usr_vert-zzvertical,
+        lv_l  TYPE zlc_usr_vert-rel_level,
+        lt_uv TYPE TABLE OF zlc_usr_vert,
+        ls_uv TYPE zlc_usr_vert,
+        ls_m  TYPE zist_bg_9001.
+  lv_b = p_bukrs.
+  lv_v = p_vert.
+  lv_l = p_lvl.
+  CHECK lv_l IS NOT INITIAL.
+  SELECT * FROM zlc_usr_vert INTO TABLE lt_uv
+    WHERE rel_level = lv_l
+      AND ( zzvertical = lv_v OR zzvertical = 'ALL' )
+      AND ( bukrs = lv_b OR bukrs = space OR bukrs = 'ALL' )
+      AND email_id <> space.
+  IF lt_uv IS INITIAL.
+    MESSAGE |No mail ID maintained for level { lv_l } / Vertical { lv_v } (ZLC_USR_VERT)|
+      TYPE 'I' DISPLAY LIKE 'W'.
+    RETURN.
+  ENDIF.
+  LOOP AT lt_uv INTO ls_uv.
+    CLEAR ls_m.
+    ls_m-action = 'R'.
+    ls_m-email  = ls_uv-email_id.
+    ls_m-name   = ls_uv-name.
+    ls_m-cc     = p_cc.
+    APPEND ls_m TO pt_mail.
+  ENDLOOP.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_USER_MAIL - ek user ka mail (ZLC_USR_VERT, warna SU01)
+*&---------------------------------------------------------------------*
+FORM zbr_user_mail USING    p_uname TYPE any
+                            p_cc    TYPE any
+                   CHANGING pt_mail TYPE STANDARD TABLE.
+  DATA: lv_u     TYPE sy-uname,
+        lv_email TYPE ad_smtpadr,
+        lv_name  TYPE string,
+        ls_m     TYPE zist_bg_9001.
+  lv_u = p_uname.
+  CHECK lv_u IS NOT INITIAL.
+  CLEAR lv_email.
+  SELECT SINGLE email_id FROM zlc_usr_vert INTO lv_email
+    WHERE uname = lv_u AND email_id <> space.
+  IF lv_email IS INITIAL.
+    SELECT SINGLE a~smtp_addr
+      FROM adr6 AS a
+      INNER JOIN usr21 AS b
+        ON b~mandt      EQ a~client
+       AND b~addrnumber EQ a~addrnumber
+       AND b~persnumber EQ a~persnumber
+      INTO lv_email
+      WHERE b~bname EQ lv_u.
+  ENDIF.
+  CHECK lv_email IS NOT INITIAL.
+  PERFORM zbm_user_name USING lv_u CHANGING lv_name.
+  CLEAR ls_m.
+  ls_m-action = 'R'.
+  ls_m-email  = lv_email.
+  ls_m-name   = lv_name.
+  ls_m-cc     = p_cc.
+  APPEND ls_m TO pt_mail.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_SITE_MAIL - plant ke site users (ZBOE_SITE_USER, SU01 mail)
+*&---------------------------------------------------------------------*
+FORM zbr_site_mail USING    p_werks TYPE any
+                            p_cc    TYPE any
+                   CHANGING pt_mail TYPE STANDARD TABLE.
+  DATA: lv_w  TYPE zboe_site_user-werks,
+        lt_u  TYPE TABLE OF zboe_site_user,
+        ls_u  TYPE zboe_site_user,
+        lv_n  TYPE i,
+        lv_n2 TYPE i.
+  lv_w = p_werks.
+  SELECT * FROM zboe_site_user INTO TABLE lt_u WHERE werks = lv_w.
+  DESCRIBE TABLE pt_mail LINES lv_n.
+  LOOP AT lt_u INTO ls_u.
+    PERFORM zbr_user_mail USING ls_u-uname p_cc CHANGING pt_mail.
+  ENDLOOP.
+  DESCRIBE TABLE pt_mail LINES lv_n2.
+  IF lv_n2 = lv_n.
+    MESSAGE |No site user mail ID found for plant { lv_w } (ZBOE_SITE_USER / SU01)|
+      TYPE 'I' DISPLAY LIKE 'W'.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBR_HIST_MAIL - is BoE ke approvers (aakhri Submit/Resubmit ke
+*& baad jinhone approve kiya - ZLC_BOE_REL_HIST)
+*&---------------------------------------------------------------------*
+FORM zbr_hist_mail USING    p_bukrs    TYPE any
+                            p_lcintnum TYPE any
+                            p_reqno    TYPE any
+                            p_cc       TYPE any
+                   CHANGING pt_mail    TYPE STANDARD TABLE.
+  DATA: lv_b    TYPE zlc_boe_rel_hist-bukrs,
+        lv_lc   TYPE zlc_boe_rel_hist-lcintnum,
+        lv_r    TYPE zlc_boe_rel_hist-reqno,
+        lv_from TYPE zlc_boe_rel_hist-seqno,
+        lt_h    TYPE TABLE OF zlc_boe_rel_hist,
+        ls_h    TYPE zlc_boe_rel_hist,
+        lt_u    TYPE TABLE OF sy-uname,
+        lv_u    TYPE sy-uname.
+  lv_b  = p_bukrs.
+  lv_lc = p_lcintnum.
+  lv_r  = p_reqno.
+  SELECT * FROM zlc_boe_rel_hist INTO TABLE lt_h
+    WHERE bukrs = lv_b AND lcintnum = lv_lc AND reqno = lv_r.
+  SORT lt_h BY seqno.
+  CLEAR lv_from.
+  LOOP AT lt_h INTO ls_h WHERE action = 'SB' OR action = 'RS'.
+    lv_from = ls_h-seqno.
+  ENDLOOP.
+  LOOP AT lt_h INTO ls_h WHERE seqno > lv_from
+                           AND ( action = 'CH' OR action = 'AP' ).
+    APPEND ls_h-act_user TO lt_u.
+  ENDLOOP.
+  SORT lt_u.
+  DELETE ADJACENT DUPLICATES FROM lt_u.
+  LOOP AT lt_u INTO lv_u.
+    PERFORM zbr_user_mail USING lv_u p_cc CHANGING pt_mail.
+  ENDLOOP.
+ENDFORM.                                    "this block is new added - Step 3
+
+*&---------------------------------------------------------------------*
+*& BoE OFFICE NOTE (PDF)                   "this block is new added - 28.11.2026
+*& Client ka office note (Acceptance.docx) jaisa, system se. Meeting
+*& 28.11: "To" wala box nahi; har invoice ek row (vendor invoice no,
+*& date, amount); TDS se aage common calculation; due date BoE date se.
+*& Pure ABAP PDF (LC bank letter jaisa). Saare FORM naam ZBN_ se.
+*&---------------------------------------------------------------------*
+FORM zbn_office_note_pdf USING    p_bukrs    TYPE any
+                                  p_lcintnum TYPE any
+                                  p_reqno    TYPE any
+                         CHANGING cv_xstr    TYPE xstring.
+
+  TYPES: BEGIN OF lty_doc,
+           bukrs TYPE bkpf-bukrs,
+           belnr TYPE bkpf-belnr,
+           gjahr TYPE bkpf-gjahr,
+           amt   TYPE bsik-wrbtr,
+         END OF lty_doc.
+
+  DATA: ls_req     TYPE zlc_boe_req,
+        ls_lc      TYPE zicg_ta_mmlcappl,
+        lv_versb   TYPE zicg_ta_mmlcappl-versb,
+        lt_itm     TYPE TABLE OF zlc_boe_req_itm,
+        ls_itm     TYPE zlc_boe_req_itm,
+        lt_lcpo    TYPE TABLE OF zicg_ta_lcap_trn-ebeln,
+        lt_mat     TYPE TABLE OF lty_doc,
+        lt_int     TYPE TABLE OF lty_doc,
+        ls_doc     TYPE lty_doc,
+        lt_po      TYPE SORTED TABLE OF ebeln WITH UNIQUE KEY table_line,
+        lv_po      TYPE ebeln,
+        lt_pages   TYPE TABLE OF string,
+        lt_wrap    TYPE TABLE OF string,
+        lt_chk     TYPE TABLE OF string,
+        lv_cs      TYPE string,
+        lv_l       TYPE string,
+        lv_s       TYPE string,
+        lv_s2      TYPE string,
+        lv_comp    TYPE t001-butxt,
+        lv_name1   TYPE lfa1-name1,
+        lv_lifnr   TYPE string,
+        lv_site    TYPE t001w-name1,
+        lv_bank    TYPE bnka-banka,
+        lv_banks   TYPE t012-banks,
+        lv_bankl   TYPE t012-bankl,
+        lv_txz01   TYPE ekpo-txz01,
+        lv_bedat   TYPE ekko-bedat,
+        lv_polist  TYPE string,
+        lv_podts   TYPE string,
+        lv_dt      TYPE string,
+        lv_dt2     TYPE string,
+        lv_amt     TYPE string,
+        lv_xblnr   TYPE bkpf-xblnr,
+        lv_bldat   TYPE bkpf-bldat,
+        lv_tax     TYPE bsik-wrbtr,
+        lv_tds     TYPE bsik-wrbtr,
+        lv_base    TYPE bsik-wrbtr,
+        lv_gross   TYPE bsik-wrbtr,
+        lv_mat_net TYPE bsik-wrbtr,
+        lv_mat_tds TYPE bsik-wrbtr,
+        lv_mat_bas TYPE bsik-wrbtr,
+        lv_int_net TYPE bsik-wrbtr,
+        lv_int_tax TYPE bsik-wrbtr,
+        lv_int_tds TYPE bsik-wrbtr,
+        lv_int_bas TYPE bsik-wrbtr,
+        lv_int     TYPE bsik-wrbtr,
+        lv_pct     TYPE p DECIMALS 2,
+        lv_pcts    TYPE string,
+        lv_has_dn  TYPE c,
+        lv_days    TYPE i,
+        lv_y       TYPE i,
+        lv_x       TYPE i,
+        lv_i       TYPE i.
+
+  CONSTANTS: lc_l TYPE i VALUE 50,           "left margin
+             lc_w TYPE i VALUE 495.          "text width (A4 595 - 2 x 50)
+
+  CLEAR cv_xstr.
+
+* ================= data =================
+  SELECT SINGLE * FROM zlc_boe_req INTO ls_req
+    WHERE bukrs    = p_bukrs
+      AND lcintnum = p_lcintnum
+      AND reqno    = p_reqno.
+  CHECK sy-subrc = 0.
+
+  SELECT MAX( versb ) FROM zicg_ta_mmlcappl INTO lv_versb
+    WHERE bukrs = ls_req-bukrs AND lcintnum = ls_req-lcintnum.
+  SELECT SINGLE * FROM zicg_ta_mmlcappl INTO ls_lc
+    WHERE bukrs = ls_req-bukrs AND lcintnum = ls_req-lcintnum AND versb = lv_versb.
+
+  SELECT SINGLE butxt FROM t001 INTO lv_comp WHERE bukrs = ls_req-bukrs.
+  SELECT SINGLE name1 FROM lfa1 INTO lv_name1 WHERE lifnr = ls_req-lifnr.
+  lv_lifnr = |{ ls_req-lifnr ALPHA = OUT }|.
+  CONDENSE lv_lifnr.
+  SELECT SINGLE name1 FROM t001w INTO lv_site WHERE werks = ls_req-werks.
+
+* Issuing bank ka naam (house bank -> bank master), na mile to house bank text
+  IF ls_lc-hbkid IS NOT INITIAL.
+    SELECT SINGLE banks bankl FROM t012 INTO (lv_banks, lv_bankl)
+      WHERE bukrs = ls_req-bukrs AND hbkid = ls_lc-hbkid.
+    IF sy-subrc = 0.
+      SELECT SINGLE banka FROM bnka INTO lv_bank
+        WHERE banks = lv_banks AND bankl = lv_bankl.
+    ENDIF.
+    IF lv_bank IS INITIAL.
+      SELECT SINGLE text1 FROM t012t INTO lv_bank
+        WHERE spras = sy-langu AND bukrs = ls_req-bukrs AND hbkid = ls_lc-hbkid.
+    ENDIF.
+  ENDIF.
+
+  SELECT ebeln FROM zicg_ta_lcap_trn INTO TABLE lt_lcpo
+    WHERE bukrs = ls_req-bukrs AND lcintnum = ls_req-lcintnum.
+
+  SELECT * FROM zlc_boe_req_itm INTO TABLE lt_itm
+    WHERE bukrs    = ls_req-bukrs
+      AND lcintnum = ls_req-lcintnum
+      AND reqno    = ls_req-reqno
+    ORDER BY PRIMARY KEY.
+
+* LC ke PO = Material invoice; baaki = Interest Debit Note (mail jaisa rule)
+  LOOP AT lt_itm INTO ls_itm.
+    ls_doc-bukrs = ls_itm-bukrs.
+    ls_doc-belnr = ls_itm-belnr.
+    ls_doc-gjahr = ls_itm-gjahr.
+    ls_doc-amt   = ls_itm-boe_amt.
+    READ TABLE lt_lcpo WITH KEY table_line = ls_itm-ebeln TRANSPORTING NO FIELDS.
+    IF sy-subrc = 0.
+      COLLECT ls_doc INTO lt_mat.
+      IF ls_itm-ebeln IS NOT INITIAL.
+        INSERT ls_itm-ebeln INTO TABLE lt_po.
+      ENDIF.
+    ELSE.
+      COLLECT ls_doc INTO lt_int.
+    ENDIF.
+  ENDLOOP.
+
+  LOOP AT lt_int INTO ls_doc.
+    lv_has_dn  = 'X'.
+    lv_int_net = lv_int_net + ls_doc-amt.
+    PERFORM zbm_doc_tax_tds USING ls_doc-bukrs ls_doc-belnr ls_doc-gjahr
+                            CHANGING lv_tax lv_tds lv_base.
+    lv_int_tax = lv_int_tax + lv_tax.
+    lv_int_tds = lv_int_tds + lv_tds.
+    lv_int_bas = lv_int_bas + lv_base.
+  ENDLOOP.
+  lv_int = lv_int_net + lv_int_tds - lv_int_tax.
+
+* PO list, dates, material text (pehle PO ki pehli line)
+  LOOP AT lt_po INTO lv_po.
+    CLEAR lv_bedat.
+    SELECT SINGLE bedat FROM ekko INTO lv_bedat WHERE ebeln = lv_po.
+    PERFORM zbn_date USING lv_bedat CHANGING lv_dt.
+    IF lv_polist IS INITIAL.
+      lv_polist = lv_po.
+      lv_podts  = lv_dt.
+      SELECT txz01 UP TO 1 ROWS FROM ekpo INTO lv_txz01
+        WHERE ebeln = lv_po AND loekz = space ORDER BY ebelp.
+      ENDSELECT.
+    ELSE.
+      lv_polist = |{ lv_polist }, { lv_po }|.
+      lv_podts  = |{ lv_podts }, { lv_dt }|.
+    ENDIF.
+  ENDLOOP.
+
+* ================= page =================
+  lv_y = 800.
+
+* SMSL discounting (koi interest Debit Note nahi, LC mein interest nahi)
+  IF lv_has_dn IS INITIAL AND ls_lc-add_interest IS INITIAL.
+    PERFORM zbn_txt_c USING lv_y 'F2' 11 'DISCOUNTED BY SMSL' CHANGING lv_cs.
+    lv_y = lv_y - 24.
+  ENDIF.
+
+  lv_s = lv_comp.
+  PERFORM zbn_txt_c USING lv_y 'F2' 14 lv_s CHANGING lv_cs.
+  lv_y = lv_y - 20.
+*  PERFORM zbn_txt_c USING lv_y 'F2' 12 'Office Note' CHANGING lv_cs.   "this line is changed - 28.11.2026 draft mark
+  IF ls_req-status = '00'.
+    lv_s = 'Office Note (DRAFT - not submitted)'.
+  ELSE.
+    lv_s = 'Office Note'.
+  ENDIF.
+  PERFORM zbn_txt_c USING lv_y 'F2' 12 lv_s CHANGING lv_cs.
+  lv_y = lv_y - 24.
+
+  PERFORM zbn_date USING ls_req-erdat CHANGING lv_dt.
+  lv_s = |Date: { lv_dt }|.
+  PERFORM zbn_txt_r USING 545 lv_y 'F1' 10 lv_s CHANGING lv_cs.
+  lv_y = lv_y - 24.
+
+  lv_s = |Project: { lv_site }|.
+  PERFORM zbn_para USING lv_s 'F2' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  lv_s = |Sub: Acceptance for L/C document of M/s. { lv_name1 } ({ lv_lifnr })|.
+  PERFORM zbn_para USING lv_s 'F2' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  lv_y = lv_y - 8.
+  PERFORM zbn_para USING 'Dear Sir,' 'F1' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  lv_y = lv_y - 4.
+
+  lv_s = |We have issued Purchase Order No. { lv_polist }, dated { lv_podts } to M/s. { lv_name1 } ({ lv_lifnr })|.
+  IF lv_txz01 IS NOT INITIAL.
+    lv_s = |{ lv_s } towards supply of { lv_txz01 }|.
+    IF lines( lt_itm ) > 1.
+      lv_s = |{ lv_s } etc.|.
+    ENDIF.
+  ENDIF.
+  lv_s = |{ lv_s }, at above mentioned project.|.
+  PERFORM zbn_para USING lv_s 'F1' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  lv_y = lv_y - 4.
+
+  PERFORM zbn_date USING ls_lc-lcdocdt CHANGING lv_dt.
+  lv_s = |Against above purchase order we have issued LC No. { ls_lc-lcdocno }, Dt. { lv_dt } of { lv_bank } | &&
+         |to the supplier and now we have received the bill of exchange and bills from supplier for acceptance. | &&
+         |A detail of the bills and bill of exchange raised by M/s. { lv_name1 } ({ lv_lifnr }) is given below;|.
+  PERFORM zbn_para USING lv_s 'F1' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  lv_y = lv_y - 8.
+
+* ================= table =================
+  PERFORM zbn_trow USING 'Bill No' 'Date' 'Amount' 'Receipt Date' 'X' ' '
+                   CHANGING lv_cs lv_y lt_pages.
+
+* har material invoice ek row: vendor invoice no, date, gross (BoE + TDS)
+  LOOP AT lt_mat INTO ls_doc.
+    CLEAR: lv_xblnr, lv_bldat.
+    SELECT SINGLE xblnr bldat FROM bkpf INTO (lv_xblnr, lv_bldat)
+      WHERE bukrs = ls_doc-bukrs AND belnr = ls_doc-belnr AND gjahr = ls_doc-gjahr.
+    PERFORM zbm_doc_tax_tds USING ls_doc-bukrs ls_doc-belnr ls_doc-gjahr
+                            CHANGING lv_tax lv_tds lv_base.
+    lv_mat_net = lv_mat_net + ls_doc-amt.
+    lv_mat_tds = lv_mat_tds + lv_tds.
+    lv_mat_bas = lv_mat_bas + lv_base.
+    lv_gross   = ls_doc-amt + lv_tds.
+    IF lv_xblnr IS INITIAL.
+      lv_s = ls_doc-belnr.
+    ELSE.
+      lv_s = lv_xblnr.
+    ENDIF.
+    PERFORM zbn_date USING lv_bldat CHANGING lv_dt.
+    PERFORM zbn_amt USING lv_gross CHANGING lv_amt.
+    PERFORM zbn_trow USING lv_s lv_dt lv_amt '' ' ' ' '
+                     CHANGING lv_cs lv_y lt_pages.
+  ENDLOOP.
+
+* this block is new added - 28.11.2026: maker ki saved Calculation of BoE
+* (ZLC_BOE_REQ calc fields) ho to wahi (MIRO wali sirf purani BoE ke liye)
+  DATA: lv_saved TYPE c,
+        lv_rate  TYPE p LENGTH 8 DECIMALS 2,
+        lv_dayc  TYPE i.
+  lv_rate = ls_lc-add_interest.
+  lv_dayc = ls_lc-interest_day.
+  IF ls_req-boe_calc IS NOT INITIAL OR ls_req-inv_amt IS NOT INITIAL.
+    lv_saved   = 'X'.
+    lv_mat_tds = ls_req-tds_amt.
+    lv_mat_net = ls_req-inv_amt - ls_req-tds_amt.
+    lv_int     = ls_req-int_amt.
+    lv_int_tax = ls_req-int_gst.
+    lv_int_tds = ls_req-int_tds.
+    lv_int_net = ls_req-int_amt + ls_req-int_gst - ls_req-int_tds.
+    lv_int_bas = ls_req-int_amt.
+    lv_rate    = ls_req-int_rate.
+    lv_dayc    = ls_req-int_days.
+    IF ls_req-int_amt <> 0.
+      lv_has_dn = 'X'.
+    ELSE.
+      CLEAR lv_has_dn.
+    ENDIF.
+  ENDIF.
+
+  IF lv_mat_tds <> 0.
+    CLEAR lv_pct.
+    IF lv_mat_bas <> 0.
+      lv_pct = lv_mat_tds * 100 / lv_mat_bas.
+    ENDIF.
+    PERFORM zbn_pct USING lv_pct CHANGING lv_pcts.
+    lv_s = |Less TDS @ { lv_pcts }%|.
+    PERFORM zbn_amt USING lv_mat_tds CHANGING lv_amt.
+    PERFORM zbn_trow USING lv_s '' lv_amt '' ' ' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+  ENDIF.
+  PERFORM zbn_amt USING lv_mat_net CHANGING lv_amt.
+  PERFORM zbn_trow USING 'Sub-Total' '' '' lv_amt 'X' 'X'
+                   CHANGING lv_cs lv_y lt_pages.
+
+  IF lv_has_dn = 'X'.
+*    lv_pct = ls_lc-add_interest.         "this line is changed - saved calc / LC
+    lv_pct = lv_rate.
+    PERFORM zbn_pct USING lv_pct CHANGING lv_pcts.
+*    lv_i = ls_lc-interest_day.           "this line is changed
+    lv_i = lv_dayc.
+    lv_s = |Add: Interest @ { lv_pcts }% p.a. for { lv_i } Days|.
+    PERFORM zbn_amt USING lv_int CHANGING lv_amt.
+    PERFORM zbn_trow USING lv_s '' lv_amt '' ' ' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+
+    CLEAR lv_pct.
+    IF lv_int <> 0.
+      lv_pct = lv_int_tax * 100 / lv_int.
+    ENDIF.
+    PERFORM zbn_pct USING lv_pct CHANGING lv_pcts.
+    lv_s = |GST { lv_pcts }% on interest|.
+    PERFORM zbn_amt USING lv_int_tax CHANGING lv_amt.
+    PERFORM zbn_trow USING lv_s '' lv_amt '' ' ' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+
+    CLEAR lv_pct.
+    IF lv_int_bas <> 0.
+      lv_pct = lv_int_tds * 100 / lv_int_bas.
+    ENDIF.
+    PERFORM zbn_pct USING lv_pct CHANGING lv_pcts.
+    lv_s = |Less: TDS @ { lv_pcts }% on Interest|.
+    PERFORM zbn_amt USING lv_int_tds CHANGING lv_amt.
+    PERFORM zbn_trow USING lv_s '' lv_amt '' ' ' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+
+    PERFORM zbn_amt USING lv_int_net CHANGING lv_amt.
+    PERFORM zbn_trow USING 'Total of Debit Note' '' '' lv_amt 'X' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+  ENDIF.
+
+* this block is new added - 28.11.2026: Excess material + accepted (vendor) amount
+  IF lv_saved = 'X' AND ls_req-excess_amt <> 0.
+    PERFORM zbn_amt USING ls_req-excess_amt CHANGING lv_amt.
+    PERFORM zbn_trow USING 'Less: Excess Material' '' lv_amt '' ' ' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+  ENDIF.
+* this block is new added - 07.12.2026: accepted <> calculated ho to dono + difference
+  IF lv_saved = 'X' AND ls_req-boe_acc IS NOT INITIAL AND ls_req-boe_calc IS NOT INITIAL
+     AND ls_req-boe_acc <> ls_req-boe_calc.
+    PERFORM zbn_amt USING ls_req-boe_calc CHANGING lv_amt.
+    PERFORM zbn_trow USING 'Calculated BOE' '' '' lv_amt 'X' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+    DATA lv_diff_n TYPE p LENGTH 15 DECIMALS 2.
+    lv_diff_n = ls_req-boe_acc - ls_req-boe_calc.
+    PERFORM zbn_amt USING lv_diff_n CHANGING lv_amt.
+    PERFORM zbn_trow USING 'Difference (Accepted - Calculated)' '' lv_amt '' ' ' 'X'
+                     CHANGING lv_cs lv_y lt_pages.
+  ENDIF.
+
+  IF lv_saved = 'X' AND ls_req-boe_acc IS NOT INITIAL.
+    PERFORM zbn_amt USING ls_req-boe_acc CHANGING lv_amt.
+  ELSE.
+    PERFORM zbn_amt USING ls_req-totamt CHANGING lv_amt.
+  ENDIF.
+  PERFORM zbn_trow USING 'Amount of BOE' '' '' lv_amt 'X' 'X'
+                   CHANGING lv_cs lv_y lt_pages.
+
+  IF lv_saved = 'X' AND ls_req-calc_remark IS NOT INITIAL.
+    lv_y = lv_y - 16.
+    lv_s = |Remarks: { ls_req-calc_remark }|.
+    PERFORM zbn_para USING lv_s 'F1' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  ENDIF.
+* this block is new added - 06.12.2026 D18: BoE bina Debit Note
+  IF ls_req-dn_stat = 'P'.
+    lv_y = lv_y - 16.
+    IF ls_req-dn_waive_by IS NOT INITIAL.
+      DATA lv_dn_by TYPE string.
+      PERFORM zbm_user_name USING ls_req-dn_waive_by CHANGING lv_dn_by.
+      lv_s = |Debit Note: Pending - interest entered manually (approved without Debit Note by { lv_dn_by }).|.
+    ELSE.
+      lv_s = |Debit Note: Pending - interest entered manually (checker approval without Debit Note required).|.
+    ENDIF.
+    PERFORM zbn_para USING lv_s 'F2' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  ENDIF.
+
+* ================= documents =================
+  lv_y = lv_y - 16.
+  PERFORM zbn_space USING 150 CHANGING lv_cs lv_y lt_pages.
+  lv_s = `The material has been received at the respective destination and acknowledged by the concern person. ` &&
+         `The following documents are enclosed herewith;`.
+  PERFORM zbn_para USING lv_s 'F1' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  lv_y = lv_y - 4.
+
+  APPEND 'BOE' TO lt_chk.
+  APPEND 'Tax Invoice' TO lt_chk.
+  APPEND 'Delivery Challan' TO lt_chk.
+  APPEND 'LR Copy' TO lt_chk.
+  APPEND 'E-way Bill' TO lt_chk.
+*  IF lv_has_dn = 'X'.                          "this line is changed - 06.12.2026 DN pending par tick nahi
+  IF lv_has_dn = 'X' AND ls_req-dn_stat <> 'P'.
+    APPEND 'Debit Note for Interest' TO lt_chk.
+  ENDIF.
+  APPEND 'SAP Ledger' TO lt_chk.
+
+  LOOP AT lt_chk INTO lv_s.
+    lv_i = sy-tabix MOD 2.
+    IF lv_i = 1.
+      lv_x = 70.
+    ELSE.
+      lv_x = 300.
+    ENDIF.
+    PERFORM zbn_tick USING lv_x lv_y CHANGING lv_cs.
+    lv_x = lv_x + 16.
+    PERFORM zbn_txt USING lv_x lv_y 'F1' 10 lv_s CHANGING lv_cs.
+    IF lv_i = 0.
+      lv_y = lv_y - 16.
+    ENDIF.
+  ENDLOOP.
+  IF lines( lt_chk ) MOD 2 = 1.
+    lv_y = lv_y - 16.
+  ENDIF.
+
+* ================= sign + due date =================
+  lv_y = lv_y - 40.
+  PERFORM zbn_space USING 70 CHANGING lv_cs lv_y lt_pages.
+  PERFORM zbn_txt_r USING 545 lv_y 'F2' 10 'DGM (F&A-Mining)' CHANGING lv_cs.
+  lv_y = lv_y - 30.
+
+  IF ls_req-zfbdt IS NOT INITIAL.
+    PERFORM zbn_date USING ls_req-zfbdt CHANGING lv_dt.
+    lv_s = |Due Date: { lv_dt }|.
+    IF ls_req-boedt IS NOT INITIAL.
+      lv_days = ls_req-zfbdt - ls_req-boedt.
+      PERFORM zbn_date USING ls_req-boedt CHANGING lv_dt2.
+      lv_s = |{ lv_s } ({ lv_days } days from the date of BOE - { lv_dt2 })|.
+    ENDIF.
+    PERFORM zbn_para USING lv_s 'F2' 10 lc_l lc_w CHANGING lv_cs lv_y.
+  ENDIF.
+
+  APPEND lv_cs TO lt_pages.
+  PERFORM zbn_assemble USING lt_pages CHANGING cv_xstr.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_SHOW_OFFICE_NOTE - PDF bana kar viewer mein kholo
+*&---------------------------------------------------------------------*
+FORM zbn_show_office_note USING p_bukrs    TYPE any
+                                p_lcintnum TYPE any
+                                p_reqno    TYPE any.
+  DATA: lv_x    TYPE xstring,
+        lt_bin  TYPE solix_tab,
+        lv_len  TYPE i,
+        lv_req  TYPE zlc_boe_req-reqno,
+        lv_name TYPE string.
+
+  PERFORM zbn_office_note_pdf USING p_bukrs p_lcintnum p_reqno CHANGING lv_x.
+  IF lv_x IS INITIAL.
+    MESSAGE 'Office Note could not be generated.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  lt_bin  = cl_bcs_convert=>xstring_to_solix( iv_xstring = lv_x ).
+  lv_len  = xstrlen( lv_x ).
+  lv_req  = p_reqno.
+  lv_name = |BoE_Office_Note_{ condense( |{ lv_req ALPHA = OUT }| ) }.pdf|.
+
+  CALL METHOD cl_gui_frontend_services=>show_document
+    EXPORTING
+      document_name         = lv_name
+      mime_type             = 'application/pdf'
+      data_length           = lv_len
+    CHANGING
+      document_data         = lt_bin
+    EXCEPTIONS
+      OTHERS                = 1.
+  IF sy-subrc <> 0.
+    MESSAGE 'Office Note could not be opened.' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_TROW - office note table ki ek row (4 column, border)
+*& p_merge = X: column 1+2 ek (calculation lines ka label)
+*& Column 3 / 4 right aligned (amount)
+*&---------------------------------------------------------------------*
+FORM zbn_trow USING    p_c1    TYPE any
+                       p_c2    TYPE any
+                       p_c3    TYPE any
+                       p_c4    TYPE any
+                       p_bold  TYPE c
+                       p_merge TYPE c
+              CHANGING cv_cs   TYPE string
+                       cv_y    TYPE i
+                       ct_pages TYPE STANDARD TABLE.
+  CONSTANTS: lc_x1 TYPE i VALUE 50,
+             lc_x2 TYPE i VALUE 230,
+             lc_x3 TYPE i VALUE 320,
+             lc_x4 TYPE i VALUE 435,
+             lc_x5 TYPE i VALUE 545,
+             lc_h  TYPE i VALUE 18.
+  DATA: lv_font TYPE string,
+        lv_yb   TYPE i,
+        lv_ty   TYPE i,
+        lv_w    TYPE i,
+        lv_xr   TYPE i,
+        lv_s    TYPE string.
+
+  PERFORM zbn_space USING lc_h CHANGING cv_cs cv_y ct_pages.
+
+  IF p_bold = 'X'.
+    lv_font = 'F2'.
+  ELSE.
+    lv_font = 'F1'.
+  ENDIF.
+  lv_yb = cv_y - lc_h.
+  lv_ty = cv_y - 13.
+
+  IF p_merge = 'X'.
+    lv_w = lc_x3 - lc_x1.
+    PERFORM zbn_rect USING lc_x1 lv_yb lv_w lc_h CHANGING cv_cs.
+    lv_s = p_c1.
+    lv_xr = lc_x3 - 6.
+    PERFORM zbn_txt_r USING lv_xr lv_ty lv_font 10 lv_s CHANGING cv_cs.
+  ELSE.
+    lv_w = lc_x2 - lc_x1.
+    PERFORM zbn_rect USING lc_x1 lv_yb lv_w lc_h CHANGING cv_cs.
+    lv_w = lc_x3 - lc_x2.
+    PERFORM zbn_rect USING lc_x2 lv_yb lv_w lc_h CHANGING cv_cs.
+    lv_s = p_c1.
+    PERFORM zbn_txt USING 55 lv_ty lv_font 10 lv_s CHANGING cv_cs.
+    lv_s = p_c2.
+    PERFORM zbn_txt USING 235 lv_ty lv_font 10 lv_s CHANGING cv_cs.
+  ENDIF.
+
+  lv_w = lc_x4 - lc_x3.
+  PERFORM zbn_rect USING lc_x3 lv_yb lv_w lc_h CHANGING cv_cs.
+  lv_w = lc_x5 - lc_x4.
+  PERFORM zbn_rect USING lc_x4 lv_yb lv_w lc_h CHANGING cv_cs.
+
+  lv_s = p_c3.
+  IF lv_s IS NOT INITIAL.
+    IF p_bold = 'X' AND p_merge = ' '.
+      PERFORM zbn_txt USING 325 lv_ty lv_font 10 lv_s CHANGING cv_cs.      "header
+    ELSE.
+      lv_xr = lc_x4 - 6.
+      PERFORM zbn_txt_r USING lv_xr lv_ty lv_font 10 lv_s CHANGING cv_cs.
+    ENDIF.
+  ENDIF.
+  lv_s = p_c4.
+  IF lv_s IS NOT INITIAL.
+    IF p_bold = 'X' AND p_merge = ' '.
+      PERFORM zbn_txt USING 440 lv_ty lv_font 10 lv_s CHANGING cv_cs.      "header
+    ELSE.
+      lv_xr = lc_x5 - 6.
+      PERFORM zbn_txt_r USING lv_xr lv_ty lv_font 10 lv_s CHANGING cv_cs.
+    ENDIF.
+  ENDIF.
+
+  cv_y = lv_yb.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_SPACE - itni jagah na ho to naya page
+*&---------------------------------------------------------------------*
+FORM zbn_space USING    p_need   TYPE i
+               CHANGING cv_cs    TYPE string
+                        cv_y     TYPE i
+                        ct_pages TYPE STANDARD TABLE.
+  IF cv_y - p_need < 50.
+    APPEND cv_cs TO ct_pages.
+    CLEAR cv_cs.
+    cv_y = 800.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_PARA - wrapped paragraph
+*&---------------------------------------------------------------------*
+FORM zbn_para USING    p_text TYPE any
+                       p_font TYPE any
+                       p_size TYPE i
+                       p_x    TYPE i
+                       p_maxw TYPE i
+              CHANGING cv_cs  TYPE string
+                       cv_y   TYPE i.
+  DATA: lt_l  TYPE TABLE OF string,
+        lv_l  TYPE string,
+        lv_f  TYPE string.
+  lv_f = p_font.
+  PERFORM zbn_wrap USING p_text p_maxw CHANGING lt_l.
+  LOOP AT lt_l INTO lv_l.
+    PERFORM zbn_txt USING p_x cv_y lv_f p_size lv_l CHANGING cv_cs.
+    cv_y = cv_y - p_size - 5.
+  ENDLOOP.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_WRAP - word wrap by approx text width (10pt)
+*&---------------------------------------------------------------------*
+FORM zbn_wrap USING    p_text  TYPE any
+                       p_max   TYPE i
+              CHANGING ct_lines TYPE STANDARD TABLE.
+  DATA: lv_text  TYPE string,
+        lt_words TYPE TABLE OF string,
+        lv_word  TYPE string,
+        lv_line  TYPE string,
+        lv_try   TYPE string,
+        lv_w     TYPE i.
+
+  CLEAR ct_lines.
+  lv_text = p_text.
+  CONDENSE lv_text.
+  SPLIT lv_text AT space INTO TABLE lt_words.
+  LOOP AT lt_words INTO lv_word.
+    CHECK lv_word IS NOT INITIAL.
+    IF lv_line IS INITIAL.
+      lv_line = lv_word.
+    ELSE.
+      lv_try = lv_line && ` ` && lv_word.
+      PERFORM zbn_str_width USING lv_try CHANGING lv_w.
+      IF lv_w > p_max.
+        APPEND lv_line TO ct_lines.
+        lv_line = lv_word.
+      ELSE.
+        lv_line = lv_try.
+      ENDIF.
+    ENDIF.
+  ENDLOOP.
+  IF lv_line IS NOT INITIAL.
+    APPEND lv_line TO ct_lines.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_STR_WIDTH - approx Helvetica width at 10pt (points)
+*&---------------------------------------------------------------------*
+FORM zbn_str_width USING    p_str TYPE string
+                   CHANGING cv_w  TYPE i.
+  DATA: lv_len TYPE i,
+        lv_off TYPE i,
+        lv_ch  TYPE c LENGTH 1,
+        lv_sum TYPE p LENGTH 10 DECIMALS 1.
+  lv_len = strlen( p_str ).
+  DO lv_len TIMES.
+    lv_off = sy-index - 1.
+    lv_ch  = p_str+lv_off(1).
+    IF lv_ch CA 'MW@'.
+      lv_sum = lv_sum + '9.4'.
+    ELSEIF lv_ch CA 'ABCDEGHKNOQRSUVXYZ&%mw'.
+      lv_sum = lv_sum + '7.2'.
+    ELSEIF lv_ch CA 'FLPT0123456789#$+=<>?_'.
+      lv_sum = lv_sum + '5.8'.
+    ELSEIF lv_ch CA 'IJijlft.,:;''!|()[]-/ '.
+      lv_sum = lv_sum + '3.0'.
+    ELSE.
+      lv_sum = lv_sum + '5.6'.
+    ENDIF.
+  ENDDO.
+  cv_w = lv_sum.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_TXT / ZBN_TXT_R / ZBN_TXT_C - text (left / right / centre)
+*&---------------------------------------------------------------------*
+FORM zbn_txt USING    p_x    TYPE i
+                      p_y    TYPE i
+                      p_font TYPE any
+                      p_size TYPE i
+                      p_text TYPE any
+             CHANGING cv_cs  TYPE string.
+  DATA: lv_t TYPE string,
+        lv_f TYPE string.
+  lv_t = p_text.
+  lv_f = p_font.
+  REPLACE ALL OCCURRENCES OF `\` IN lv_t WITH `\\`.
+  REPLACE ALL OCCURRENCES OF `(` IN lv_t WITH `\(`.
+  REPLACE ALL OCCURRENCES OF `)` IN lv_t WITH `\)`.
+  cv_cs = cv_cs && |BT /{ lv_f } { p_size } Tf { p_x } { p_y } Td ({ lv_t }) Tj ET|
+                && cl_abap_char_utilities=>newline.
+ENDFORM.
+
+FORM zbn_txt_r USING    p_right TYPE i
+                        p_y     TYPE i
+                        p_font  TYPE any
+                        p_size  TYPE i
+                        p_text  TYPE any
+               CHANGING cv_cs   TYPE string.
+  DATA: lv_s TYPE string,
+        lv_w TYPE i,
+        lv_x TYPE i.
+  lv_s = p_text.
+  PERFORM zbn_str_width USING lv_s CHANGING lv_w.
+  lv_x = p_right - lv_w * p_size / 10.
+  PERFORM zbn_txt USING lv_x p_y p_font p_size lv_s CHANGING cv_cs.
+ENDFORM.
+
+FORM zbn_txt_c USING    p_y    TYPE i
+                        p_font TYPE any
+                        p_size TYPE i
+                        p_text TYPE any
+               CHANGING cv_cs  TYPE string.
+  DATA: lv_s TYPE string,
+        lv_w TYPE i,
+        lv_x TYPE i.
+  lv_s = p_text.
+  PERFORM zbn_str_width USING lv_s CHANGING lv_w.
+  lv_x = ( 595 - lv_w * p_size / 10 ) / 2.
+  PERFORM zbn_txt USING lv_x p_y p_font p_size lv_s CHANGING cv_cs.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_RECT / ZBN_TICK - border box, tick mark
+*&---------------------------------------------------------------------*
+FORM zbn_rect USING p_x TYPE i p_y TYPE i p_w TYPE i p_h TYPE i
+              CHANGING cv_cs TYPE string.
+  cv_cs = cv_cs && |0.6 w { p_x } { p_y } { p_w } { p_h } re S|
+                && cl_abap_char_utilities=>newline.
+ENDFORM.
+
+FORM zbn_tick USING p_x TYPE i p_y TYPE i
+              CHANGING cv_cs TYPE string.
+  DATA: lv_x1 TYPE i, lv_y1 TYPE i, lv_x2 TYPE i, lv_x3 TYPE i, lv_y3 TYPE i.
+  lv_x1 = p_x.
+  lv_y1 = p_y + 4.
+  lv_x2 = p_x + 3.
+  lv_x3 = p_x + 9.
+  lv_y3 = p_y + 9.
+  cv_cs = cv_cs && |1.2 w { lv_x1 } { lv_y1 } m { lv_x2 } { p_y } l { lv_x3 } { lv_y3 } l S|
+                && cl_abap_char_utilities=>newline.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_AMT - Indian format 13,87,372.00
+*&---------------------------------------------------------------------*
+FORM zbn_amt USING    p_amt TYPE any
+             CHANGING cv_txt TYPE string.
+  DATA: lv_p   TYPE p LENGTH 15 DECIMALS 2,
+        lv_int TYPE p LENGTH 15 DECIMALS 0,
+        lv_ps  TYPE i,
+        lv_s   TYPE string,
+        lv_out TYPE string,
+        lv_len TYPE i,
+        lv_off TYPE i,
+        lv_neg TYPE c.
+
+  lv_p = p_amt.
+  IF lv_p < 0.
+    lv_neg = 'X'.
+    lv_p = - lv_p.
+  ENDIF.
+  lv_int = trunc( lv_p ).
+  lv_ps  = ( lv_p - lv_int ) * 100.
+  lv_s   = |{ lv_int }|.
+  CONDENSE lv_s.
+  lv_len = strlen( lv_s ).
+  IF lv_len > 3.
+    lv_off = lv_len - 3.
+    lv_out = lv_s+lv_off(3).
+    lv_s   = lv_s(lv_off).
+    WHILE strlen( lv_s ) > 2.
+      lv_len = strlen( lv_s ).
+      lv_off = lv_len - 2.
+      lv_out = lv_s+lv_off(2) && `,` && lv_out.
+      lv_s   = lv_s(lv_off).
+    ENDWHILE.
+    lv_out = lv_s && `,` && lv_out.
+  ELSE.
+    lv_out = lv_s.
+  ENDIF.
+  cv_txt = |{ lv_out }.{ lv_ps WIDTH = 2 ALIGN = RIGHT PAD = '0' }|.
+  IF lv_neg = 'X'.
+    cv_txt = `-` && cv_txt.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_DATE - dd/mm/yyyy ; ZBN_PCT - 0.10 / 18 / 9.5
+*&---------------------------------------------------------------------*
+FORM zbn_date USING    p_d   TYPE any
+              CHANGING cv_txt TYPE string.
+  DATA lv_d TYPE datum.
+  CLEAR cv_txt.
+  lv_d = p_d.
+  CHECK lv_d IS NOT INITIAL.
+  cv_txt = |{ lv_d+6(2) }/{ lv_d+4(2) }/{ lv_d(4) }|.
+ENDFORM.
+
+FORM zbn_pct USING    p_pct TYPE any
+             CHANGING cv_txt TYPE string.
+  DATA lv_p TYPE p LENGTH 8 DECIMALS 2.
+  lv_p = p_pct.
+  cv_txt = |{ lv_p }|.
+  CONDENSE cv_txt.
+  IF cv_txt CP '*.00'.
+    cv_txt = substring( val = cv_txt len = strlen( cv_txt ) - 3 ).
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ZBN_ASSEMBLE - pages -> PDF binary (A4, Helvetica F1 / Bold F2)
+*&---------------------------------------------------------------------*
+FORM zbn_assemble USING    it_pages TYPE STANDARD TABLE
+                  CHANGING cv_xstr  TYPE xstring.
+  DATA: lt_off  TYPE TABLE OF i,
+        lv_off  TYPE i,
+        lv_np   TYPE i,
+        lv_i    TYPE i,
+        lv_pobj TYPE i,
+        lv_cobj TYPE i,
+        lv_len  TYPE i,
+        lv_tot  TYPE i,
+        lv_xref TYPE i,
+        lv_kids TYPE string,
+        lv_body TYPE string,
+        lv_page TYPE string,
+        lv_str  TYPE string,
+        lv_x    TYPE xstring,
+        lv_nl   TYPE c LENGTH 1.
+
+  CLEAR cv_xstr.
+  lv_nl = cl_abap_char_utilities=>newline.
+  lv_np = lines( it_pages ).
+  CHECK lv_np > 0.
+
+  lv_str = `%PDF-1.4` && lv_nl.
+  PERFORM zbn_str2x USING lv_str CHANGING cv_xstr.
+
+  DO lv_np TIMES.
+    lv_pobj = 5 + ( sy-index - 1 ) * 2.
+    lv_kids = |{ lv_kids }{ lv_pobj } 0 R |.
+  ENDDO.
+
+  lv_body = `<< /Type /Catalog /Pages 2 0 R >>`.
+  PERFORM zbn_add_obj USING lv_body CHANGING cv_xstr lt_off.
+  lv_body = |<< /Type /Pages /Kids [ { lv_kids }] /Count { lv_np } >>|.
+  PERFORM zbn_add_obj USING lv_body CHANGING cv_xstr lt_off.
+  lv_body = `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>`.
+  PERFORM zbn_add_obj USING lv_body CHANGING cv_xstr lt_off.
+  lv_body = `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>`.
+  PERFORM zbn_add_obj USING lv_body CHANGING cv_xstr lt_off.
+
+  LOOP AT it_pages INTO lv_page.
+    lv_i    = sy-tabix.
+    lv_cobj = 6 + ( lv_i - 1 ) * 2.
+    lv_body = |<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] |
+           && |/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents { lv_cobj } 0 R >>|.
+    PERFORM zbn_add_obj USING lv_body CHANGING cv_xstr lt_off.
+    PERFORM zbn_str2x USING lv_page CHANGING lv_x.
+    lv_len  = xstrlen( lv_x ).
+    lv_body = |<< /Length { lv_len } >>| && lv_nl && `stream` && lv_nl
+           && lv_page && lv_nl && `endstream`.
+    PERFORM zbn_add_obj USING lv_body CHANGING cv_xstr lt_off.
+  ENDLOOP.
+
+  lv_xref = xstrlen( cv_xstr ).
+  lv_tot  = lines( lt_off ) + 1.
+  lv_str  = `xref` && lv_nl && |0 { lv_tot }| && lv_nl && `0000000000 65535 f ` && lv_nl.
+  LOOP AT lt_off INTO lv_off.
+    lv_str = lv_str && |{ lv_off WIDTH = 10 ALIGN = RIGHT PAD = `0` } 00000 n | && lv_nl.
+  ENDLOOP.
+  lv_str = lv_str && `trailer` && lv_nl && |<< /Size { lv_tot } /Root 1 0 R >>| && lv_nl
+                  && `startxref` && lv_nl && |{ lv_xref }| && lv_nl && `%%EOF`.
+  PERFORM zbn_str2x USING lv_str CHANGING lv_x.
+  CONCATENATE cv_xstr lv_x INTO cv_xstr IN BYTE MODE.
+ENDFORM.
+
+FORM zbn_add_obj USING    p_body TYPE string
+                 CHANGING cv_xstr TYPE xstring
+                          ct_off  TYPE STANDARD TABLE.
+  DATA: lv_off TYPE i,
+        lv_num TYPE i,
+        lv_str TYPE string,
+        lv_x   TYPE xstring,
+        lv_nl  TYPE c LENGTH 1.
+  lv_nl  = cl_abap_char_utilities=>newline.
+  lv_off = xstrlen( cv_xstr ).
+  APPEND lv_off TO ct_off.
+  lv_num = lines( ct_off ).
+  lv_str = |{ lv_num } 0 obj| && lv_nl && p_body && lv_nl && `endobj` && lv_nl.
+  PERFORM zbn_str2x USING lv_str CHANGING lv_x.
+  CONCATENATE cv_xstr lv_x INTO cv_xstr IN BYTE MODE.
+ENDFORM.
+
+FORM zbn_str2x USING p_str TYPE string CHANGING cv_x TYPE xstring.
+  CLEAR cv_x.
+  TRY.
+      cv_x = cl_bcs_convert=>string_to_xstring( iv_string   = p_str
+                                                iv_codepage = '1100'
+                                                iv_add_bom  = ' ' ).
+    CATCH cx_bcs.
+      CLEAR cv_x.
+  ENDTRY.
+ENDFORM.

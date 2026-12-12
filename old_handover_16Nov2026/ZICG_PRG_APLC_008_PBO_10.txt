@@ -1,0 +1,207 @@
+*&---------------------------------------------------------------------*
+*& Include          ZICG_PRG_APLC_008_PBO_10
+*&---------------------------------------------------------------------*
+
+
+*&---------------------------------------------------------------------*
+*&      Module  STATUS_0010  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+module STATUS_0010 output.
+  SET PF-STATUS 'MAIN'.
+  SET TITLEBAR '001'.
+
+endmodule.                 " STATUS_0010  OUTPUT
+
+*{   INSERT         GDVK900826                                        1
+*&---------------------------------------------------------------------*
+*&      Module  bank_details_tab  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+
+
+*}   INSERT
+
+*{   INSERT         GDVK901322                                        2
+*&---------------------------------------------------------------------*
+*&      Module  init_fieldvalues  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE init_fieldvalues OUTPUT.
+
+  if ZICG_TA_MMLCAPPL-GJAHR is initial and
+    not ZICG_TA_MMLCAPPL-BUKRS is initial.
+    call function 'FTI_FISCAL_YEAR_MONTH_GET'
+      exporting
+        I_BUKRS        = ZICG_TA_MMLCAPPL-BUKRS
+        I_BUDAT        = sy-datum
+      IMPORTING
+        E_GJAHR        = ZICG_TA_MMLCAPPL-GJAHR.
+    if sy-subrc eq 0.
+      message s499(sy) with 'Fiscal year' ZICG_TA_MMLCAPPL-GJAHR 'is Set Default'.
+    endif.
+  endif.
+
+* this block is new added - fixed defaults, applied on a brand new LC
+* only. Each field is filled only when empty, so nothing the user has
+* already changed gets reset on the next PBO pass.
+  IF zicg_ta_mmlcappl-lcintnum IS INITIAL.
+
+    IF zicg_ta_mmlcappl-lc_category IS INITIAL.
+      zicg_ta_mmlcappl-lc_category = 'DOM'.
+    ENDIF.
+
+    IF zicg_ta_mmlcappl-nature_of_lc IS INITIAL.
+      zicg_ta_mmlcappl-nature_of_lc = 'IREV'.
+    ENDIF.
+
+*   domain ZICG_DE_PARTSHIP : A = Allowed, NA = Not Allowed
+    IF zicg_ta_lcap_trn-partship IS INITIAL.
+      zicg_ta_lcap_trn-partship = 'NA'.
+    ENDIF.
+
+    IF zicg_ta_lcap_trn-tranship IS INITIAL.
+      zicg_ta_lcap_trn-tranship = 'NA'.
+    ENDIF.
+
+    IF zicg_ta_mmlcappl-shimpent_from IS INITIAL.
+      zicg_ta_mmlcappl-shimpent_from = 'ANYWHERE IN INDIA'.
+    ENDIF.
+
+      IF zicg_ta_mmlcappl-var_in_lc_amt IS INITIAL.
+      zicg_ta_mmlcappl-var_in_lc_amt = 'NA'.
+    ENDIF.
+
+    IF zicg_ta_mmlcappl-var_lc_amt IS INITIAL.                     "this line is new added
+      zicg_ta_mmlcappl-var_lc_amt = 'NA'.                          "this line is new added
+    ENDIF.                                                          "this line is new added
+
+*    *   this block is new added - 42P Deferred Payment default Not Applicable
+    IF zicg_ta_mmlcappl-deferred_payment IS INITIAL.
+      zicg_ta_mmlcappl-deferred_payment = 'NA'.
+    ENDIF.
+
+*   this block is new added - #23 Confirmation Instruction (49) default WITHOUT
+    IF zicg_ta_mmlcappl-confirm_inst IS INITIAL.
+      zicg_ta_mmlcappl-confirm_inst = 'WITHOUT'.
+    ENDIF.
+
+*   this block is new added - Type of LC default Usance, user badal sakta hai
+    IF zicg_ta_lcap_trn-lctype IS INITIAL.
+      zicg_ta_lcap_trn-lctype = 'U'.
+    ENDIF.
+  ENDIF.
+
+ENDMODULE.                 " init_fieldvalues  OUTPUT
+
+*}   INSERT
+
+
+*Messages
+*----------------------------------------------------------
+*
+* Message class: SY
+*499   & & & &
+
+
+
+
+MODULE set_lc_vertical_dropdown OUTPUT.
+
+  DATA: lt_vrm TYPE vrm_values,
+        ls_vrm TYPE vrm_value.
+
+  DATA: lt_vert TYPE TABLE OF zibs_bg_vertical,
+        ls_vert TYPE zibs_bg_vertical.
+
+  CLEAR lt_vrm.
+
+  SELECT *
+    INTO TABLE lt_vert
+    FROM zibs_bg_vertical.
+
+* this block is new added - BG jaisa: dropdown mein sirf user ke apne
+* Verticals (ZLC_USR_VERT). ALL / test mode (SU3) = saare.
+  PERFORM load_lc_user_vert.
+  IF gv_lcuv_allv NE 'X'.
+    DELETE lt_vert WHERE zzvertical NOT IN gr_lcuv_vert.
+  ENDIF.
+* end of new block
+
+  LOOP AT lt_vert INTO ls_vert.
+
+    CLEAR ls_vrm.
+
+    ls_vrm-key  = ls_vert-zzvertical.
+    ls_vrm-text = ls_vert-zzvertdesc.
+
+    APPEND ls_vrm TO lt_vrm.
+
+  ENDLOOP.
+
+  IF lt_vrm IS NOT INITIAL.
+
+    CALL FUNCTION 'VRM_SET_VALUES'
+      EXPORTING
+        id              = 'ZICG_TA_MMLCAPPL-VERTICAL'
+        values          = lt_vrm
+      EXCEPTIONS
+        id_illegal_name = 1
+        OTHERS          = 2.
+
+    IF sy-subrc <> 0.
+      MESSAGE 'VRM error for LC Vertical' TYPE 'I'.
+    ENDIF.
+
+  ELSE.
+
+    MESSAGE 'No vertical entries found' TYPE 'I'.
+
+  ENDIF.
+
+*--------------------------------------------------------------------*
+* Partial Shipment Dropdown
+*--------------------------------------------------------------------*
+  CLEAR lt_vrm.
+
+  CLEAR ls_vrm.
+  ls_vrm-key  = 'A'.
+  ls_vrm-text = 'Allowed'.
+  APPEND ls_vrm TO lt_vrm.
+
+  CLEAR ls_vrm.
+  ls_vrm-key  = 'NA'.
+  ls_vrm-text = 'Not Allowed'.
+  APPEND ls_vrm TO lt_vrm.
+
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'ZICG_TA_LCAP_TRN-PARTSHIP'
+      values = lt_vrm.
+*
+*
+*--------------------------------------------------------------------*
+* Transshipment Dropdown
+*--------------------------------------------------------------------*
+  CLEAR lt_vrm.
+
+  CLEAR ls_vrm.
+  ls_vrm-key  = 'A'.
+  ls_vrm-text = 'Allowed'.
+  APPEND ls_vrm TO lt_vrm.
+
+  CLEAR ls_vrm.
+  ls_vrm-key  = 'NA'.
+  ls_vrm-text = 'Not Allowed'.
+  APPEND ls_vrm TO lt_vrm.
+
+  CALL FUNCTION 'VRM_SET_VALUES'
+    EXPORTING
+      id     = 'ZICG_TA_LCAP_TRN-TRANSHIP'
+      values = lt_vrm.
+
+
+ENDMODULE.
